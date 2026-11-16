@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using IOSPort.Mods;
 using Mono.Cecil;
 
 namespace Weaver;
@@ -41,6 +42,9 @@ static class Prepare
         string runtimePath = o.Require("runtime");
         string vendor = o.Require("vendor");
         string weaverDll = o.Require("weaver");
+        // Mod loader build: no mods built in; the phone loads them from the Files app (HybridCLR interprets them),
+        // so every game method gets a hook point.
+        bool modLoader = o.Get("mod-loader") == "1";
 
         string pluginsDir = Path.Combine(bepinex, "plugins");
         string patchersDir = Path.Combine(bepinex, "patchers");
@@ -91,6 +95,23 @@ static class Prepare
         foreach (var w in discovery.Warnings)
             report.Warn("hooks", w);
 
+        if (modLoader)
+        {
+            int before = discovery.Targets.Count;
+            // The game's own code (libraries like Newtonsoft.Json or TextMeshPro are rarely patched; a mod that
+            // does gets a "no hook point" line in the log).
+            foreach (var asm in game.Weavable.Values.Where(a => a.Name.Name.StartsWith("Assembly-CSharp") || a.Name.Name == "PlayMaker" || a.Name.Name.StartsWith("TeamCherry.")))
+                foreach (var type in asm.MainModule.GetTypes())
+                {
+                    if (type.Name.StartsWith("<") || type.Namespace.StartsWith("IOSPort") || type.Namespace.StartsWith("IOSPortGenerated"))
+                        continue;
+                    foreach (var method in type.Methods)
+                        if (!method.Name.StartsWith("<") && HookWeaver.CantHook(method, game) == null)
+                            discovery.Targets.TryAdd(method, "mod loader: every game method");
+                }
+            report.Info("mod loader", $"{discovery.Targets.Count - before} game methods get hook points for mods added on the phone");
+        }
+
         // Hooks requested from the phone (BepInEx/iosport/missing-hooks.txt copied back into the BepInEx folder).
         foreach (var file in new[] { Path.Combine(bepinex, "missing-hooks.txt"), Path.Combine(bepinex, "iosport", "missing-hooks.txt") }.Where(File.Exists))
             AddRequestedHooks(file, game, discovery, report);
@@ -135,12 +156,13 @@ static class Prepare
                 wovenMods.Add(mod.Name);
             }
             var unresolvedRefs = new List<string>();
-            int fieldRefs = Rewrites.FieldRefs(mod.Assembly.MainModule, unresolvedRefs);
+            int fieldRefs = ModRewrites.FieldRefs(mod.Assembly.MainModule, unresolvedRefs);
             if (fieldRefs > 0)
                 report.Info(mod.Name, $"pre-built {fieldRefs} AccessTools.FieldRefAccess accessor(s)");
             foreach (var u in unresolvedRefs)
                 report.Warn(mod.Name, $"AccessTools.FieldRefAccess for {u} can't be pre-built; it will fail on iOS");
-            int fixedLocations = Rewrites.PatchMod(mod.Assembly, runtime.MainModule);
+            int fixedLocations = ModRewrites.PatchMod(mod.Assembly);
+            ModRewrites.RedirectKeys(mod.Assembly.MainModule);
             string target = Path.Combine(assetsOut, "Plugins", mod.Name + ".dll");
             mod.Assembly.Write(target);
             pluginFiles.Add(target);
@@ -161,6 +183,13 @@ static class Prepare
                 Rewrites.PatchHarmony(harmony, runtime.MainModule);
                 harmony.Write(target);
             }
+            else if (core == "BepInEx")
+            {
+                // KeyboardShortcut reads keys through Input too.
+                using var bepinexCore = AssemblyDefinition.ReadAssembly(src, new ReaderParameters { AssemblyResolver = game.Resolver });
+                ModRewrites.RedirectKeys(bepinexCore.MainModule);
+                bepinexCore.Write(target);
+            }
             else
             {
                 File.Copy(src, target, true);
@@ -173,7 +202,15 @@ static class Prepare
 
         foreach (var file in pluginFiles)
             UnityMeta.WritePlugin(file);
-        WriteLinkXml(Path.Combine(assetsOut, "link.xml"), pluginFiles.Select(Path.GetFileNameWithoutExtension)!);
+        var preserved = pluginFiles.Select(Path.GetFileNameWithoutExtension).ToList();
+        if (modLoader)
+        {
+            // Mods can call anything in the engine and .NET, not just what the game uses.
+            preserved.AddRange(Directory.GetFiles(UnityPlayerManaged(), "UnityEngine*.dll").Select(Path.GetFileNameWithoutExtension));
+            preserved.AddRange(new[] { "mscorlib", "System", "System.Core", "System.Xml", "System.Xml.Linq", "System.Data", "System.Numerics",
+                "System.Runtime.Serialization", "System.IO.Compression", "System.Net.Http", "netstandard", "HybridCLR.Runtime", "Unity.InputSystem" });
+        }
+        WriteLinkXml(Path.Combine(assetsOut, "link.xml"), preserved!);
 
         // Mod data files and configs.
         int dataFiles = CopyData(pluginsDir, Path.Combine(streamingOut, "plugins"), report);
@@ -185,9 +222,14 @@ static class Prepare
         File.WriteAllLines(Path.Combine(streamingOut, "iosport", "plugins.txt"),
             included.Where(m => !m.IsPatcher).Select(m => m.Name + "|" + m.RelativePath));
         File.WriteAllText(Path.Combine(streamingOut, "iosport", "build-stamp.txt"), DateTime.UtcNow.ToString("o"));
-        File.WriteAllText(Path.Combine(streamingOut, "README.txt"),
-            "Mods in this app were built in by the ./build tool. Configs in BepInEx/config can be edited here;\n" +
-            "plugin files are refreshed from the app on each new build. Log: BepInEx/LogOutput.log\n");
+        if (modLoader)
+            File.WriteAllText(Path.Combine(streamingOut, "iosport", "mod-loader.txt"), "Mods in BepInEx/plugins are loaded when the game starts.\n");
+        File.WriteAllText(Path.Combine(streamingOut, "README.txt"), modLoader
+            ? "To add a mod, put its PC (BepInEx 5) download in the plugins folder: the .dll files, or the whole\n" +
+              "unzipped mod folder. Or use MODS on the title screen. Close and reopen the game to load it.\n" +
+              "Settings: config. What happened: LogOutput.log\n"
+            : "Mods in this app were built in by the ./build tool. Configs in BepInEx/config can be edited here;\n" +
+              "plugin files are refreshed from the app on each new build. Log: BepInEx/LogOutput.log\n");
 
         Patchers.Init(patchersDir, pluginsDir, Path.Combine(stateOut, "patcher-work"), Path.Combine(project, "Assets", "Plugins"));
         var toWeave = entries.Where(e => e.Kind == HookWeaver.Kind.Body).Select(e => e.Assembly)

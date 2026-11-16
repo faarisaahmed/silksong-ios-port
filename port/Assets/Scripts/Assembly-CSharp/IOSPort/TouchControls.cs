@@ -21,6 +21,9 @@ namespace IOSPort
     //    delete it, ADD for a new one. The game's HUD shows there as boxes that work the same way (see HudLayout):
     //    one for all of it at first, which the action menu can split into the masks, the spool and the rosary/shard
     //    counters. The layout is saved in PlayerPrefs.
+    //  - Builds with mods also get FN, which opens a bar of F1-F12 keys for mod menus (FKeyBar, VirtualKeys); the
+    //    bar stays up until FN or its X is tapped. In remap mode it can be moved, and its edges dragged to make it
+    //    narrower (the keys wrap onto more rows) or wider.
     // Art: button icons from the Silksong mobile HUD (Resources/IOSPortHud).
     [DefaultExecutionOrder(-1000)]
     public class TouchControls : MonoBehaviour
@@ -35,6 +38,9 @@ namespace IOSPort
             public string shape; // "round", "square" or "wide"; empty: the action's own button art
             // HUD items (role "hud"): the HudLayout blocks they move, as bits; x, y is their offset in screen heights.
             public int hud;
+            // The F-key bar (id "fkeys"): its width, in safe-area widths; x, y is the middle of its top edge and
+            // size the keys' height.
+            public float w;
         }
 
         [Serializable]
@@ -45,6 +51,8 @@ namespace IOSPort
             public List<Item> items = new List<Item>();
             // v7's two HUD block offsets, in screen heights (HUD items since v8).
             public float hudMasksX, hudMasksY, hudSpoolX, hudSpoolY;
+            // Mod builds add the FN button once; if it gets deleted it stays deleted.
+            public bool fnAdded;
         }
 
         class Role
@@ -60,6 +68,7 @@ namespace IOSPort
             public Role Role;
             public RectTransform Rect;
             public Image Image, Glyph;
+            public Text Label; // FN's text, in place of a symbol
             public bool Pressed, Forwarded;
             public float PressedAt = -1f;
             // A tap that ends before ChordWindow still presses, for this long after the finger lifts.
@@ -70,6 +79,9 @@ namespace IOSPort
         const int LayoutVersion = 8;
         const string HudRole = "hud";
         const int AllHud = 7; // every HudLayout block
+        // Mod builds: the FN button opens the F-key bar (keyboard keys for mod menus).
+        const string FnRole = "fn";
+        const string FKeysId = "fkeys";
 
         static readonly string[] Shapes = { "round", "square", "wide" };
         const float WideAspect = 1.94f; // the game's wide buttons (MAP)
@@ -167,6 +179,13 @@ namespace IOSPort
         int stickFinger = -1;
         Vector2 ringCenter, knobOffset;
 
+        // F-key bar (mod builds), open from an FN tap until FN or its X is tapped again.
+        FKeyBar fkeys;
+        Item fkeyItem;
+        bool fkeysOpen;
+        readonly bool[] fkeyHeld = new bool[FKeyBar.Close];
+        readonly HashSet<int> fkeyFingers = new HashSet<int>();
+
         // Settings panel, opened from the gear on the title screen or SETTINGS in remap mode.
         RectTransform gear, settingsPanel;
         bool settingsOpen;
@@ -177,7 +196,10 @@ namespace IOSPort
         RectTransform remapPanel, rolePicker, stickMenu;
         Text remapHint;
         Control selected; // a button or a HUD item
-        bool selectedStick;
+        bool selectedStick, selectedBar;
+        // Dragging the F-key bar by an edge (-1 left, 1 right) rather than moving it (0); the other edge stays put.
+        int dragEdge;
+        float dragFixedEdge;
         int dragFinger = -1;
         Vector2 dragStart, dragOffset, hudDragStartOffset;
         bool dragMoved, countersShown, hintSet;
@@ -228,7 +250,19 @@ namespace IOSPort
             Add("attack", 0.805f, 0.16f, 0.19f);
             Add("jump", 0.92f, 0.16f, 0.19f);
             l.items.Add(new Item { id = "hud", role = HudRole, hud = AllHud });
+            if (VirtualKeys.ModsPresent)
+                AddFnItems(l);
             return l;
+        }
+
+        // FN left of MAP; its bar across the top, F1-F12 in one row.
+        static void AddFnItems(Layout l)
+        {
+            if (!l.items.Exists(i => i.role == FnRole))
+                l.items.Add(new Item { id = FnRole, role = FnRole, x = 0.805f, y = 0.91f, size = 0.11f });
+            if (!l.items.Exists(i => i.id == FKeysId))
+                l.items.Add(new Item { id = FKeysId, role = FKeysId, x = 0.42f, y = 0.985f, size = 0.085f, w = 0.66f });
+            l.fnAdded = true;
         }
 
         void Awake()
@@ -241,7 +275,11 @@ namespace IOSPort
                 roles[id] = new Role { Id = id, Name = name, Action = action, Sprite = LoadSprite(id), Glyph = LoadSprite("glyph_" + id) };
             foreach (var shape in Shapes)
                 frames[shape] = MakeFrameSprite(shape);
+            if (VirtualKeys.ModsPresent)
+                roles[FnRole] = new Role { Id = FnRole, Name = "F Keys" };
             layout = LoadLayout();
+            if (VirtualKeys.ModsPresent && !layout.fnAdded)
+                AddFnItems(layout);
             ApplyHudLayout();
 
             // The game renders a 16:9 view; on wider screens the uncovered edges are never cleared,
@@ -269,8 +307,9 @@ namespace IOSPort
 
             BuildMovement();
             foreach (var item in layout.items)
-                if (item.id != "stick")
+                if (item.id != "stick" && item.id != FKeysId)
                     AddControl(item);
+            BuildFKeys();
             BuildRemapPanel();
             BuildRolePicker();
             BuildGear();
@@ -354,6 +393,115 @@ namespace IOSPort
             image.color = new Color(1f, 1f, 1f, 0.75f);
         }
 
+        void BuildFKeys()
+        {
+            if (!VirtualKeys.ModsPresent)
+                return;
+            fkeyItem = layout.items.Find(i => i.id == FKeysId);
+            if (fkeyItem == null)
+            {
+                var l = new Layout();
+                AddFnItems(l);
+                fkeyItem = l.items.Find(i => i.id == FKeysId);
+                layout.items.Add(fkeyItem);
+            }
+            fkeys = new FKeyBar(hud, font, panelSprite, TextColor);
+            fkeys.Rect.gameObject.SetActive(false);
+        }
+
+        void PlaceFKeys()
+        {
+            if (fkeys == null)
+                return;
+            float min = FKeyBar.MinWidth(fkeyItem.size, safeArea);
+            fkeyItem.w = Mathf.Clamp(fkeyItem.w, min, 1f);
+            // Keep the whole bar on screen.
+            fkeyItem.x = Mathf.Clamp(fkeyItem.x, fkeyItem.w * 0.5f, 1f - fkeyItem.w * 0.5f);
+            fkeys.Place(ToCanvas(fkeyItem.x, fkeyItem.y), fkeyItem.w * safeArea.width, fkeyItem.size * safeArea.height, canvas.scaleFactor);
+            var r = fkeys.ScreenRect;
+            if (r.yMin < safeArea.yMin)
+            {
+                fkeyItem.y += (safeArea.yMin - r.yMin) / safeArea.height;
+                fkeys.Place(ToCanvas(fkeyItem.x, fkeyItem.y), fkeyItem.w * safeArea.width, fkeyItem.size * safeArea.height, canvas.scaleFactor);
+            }
+        }
+
+        bool HasFn => fkeys != null && buttons.Exists(IsFn);
+        static bool IsFn(Control c) => c != null && c.Role != null && c.Role.Id == FnRole;
+
+        // Bar keys under the fingers, as keyboard keys (VirtualKeys); X closes it. Returns false when the bar is
+        // closed. The fingers on it are kept in fkeyFingers so they don't also press buttons or the stick.
+        void UpdateFKeys(bool shown)
+        {
+            fkeyFingers.Clear();
+            bool open = shown && fkeysOpen && HasFn;
+            fkeys?.Rect.gameObject.SetActive(open || remapping && HasFn && !settingsOpen);
+            if (!open)
+            {
+                ReleaseFKeys();
+                return;
+            }
+            var down = new bool[FKeyBar.Close];
+            foreach (var t in touches)
+            {
+                if (!fkeys.Contains(t.Value, 4f))
+                    continue;
+                fkeyFingers.Add(t.Key);
+                int key = fkeys.KeyAt(t.Value);
+                if (key == FKeyBar.Close && newTouches.Contains(t.Key))
+                {
+                    fkeysOpen = false;
+                    ReleaseFKeys();
+                    fkeys.Rect.gameObject.SetActive(false);
+                    return;
+                }
+                if (key >= 0 && key < FKeyBar.Close)
+                    down[key] = true;
+            }
+            for (int i = 0; i < down.Length; i++)
+            {
+                fkeyHeld[i] = down[i];
+                VirtualKeys.Set(KeyCode.F1 + i, down[i]);
+            }
+            fkeys.Style(false, false, i => i < fkeyHeld.Length && fkeyHeld[i]);
+        }
+
+        void ReleaseFKeys()
+        {
+            for (int i = 0; i < fkeyHeld.Length; i++)
+            {
+                if (fkeyHeld[i])
+                    VirtualKeys.Set(KeyCode.F1 + i, false);
+                fkeyHeld[i] = false;
+            }
+        }
+
+        // An FN tap opens or closes the bar.
+        void UpdateFnButtons(HashSet<int> onButton)
+        {
+            foreach (var c in buttons)
+            {
+                if (!IsFn(c))
+                    continue;
+                bool pressed = false;
+                foreach (var t in touches)
+                {
+                    if (fkeyFingers.Contains(t.Key) || t.Key == stickFinger || !Contains(c, t.Value, 1.1f))
+                        continue;
+                    pressed = true;
+                    onButton.Add(t.Key);
+                }
+                if (pressed && !c.Pressed)
+                {
+                    fkeysOpen = !fkeysOpen;
+                    if (!fkeysOpen)
+                        ReleaseFKeys();
+                }
+                c.Pressed = c.Forwarded = pressed;
+                Style(c);
+            }
+        }
+
         static bool IsHud(Control c) => c != null && c.Item.role == HudRole;
 
         Control AddControl(Item item)
@@ -378,6 +526,8 @@ namespace IOSPort
             c.Image.preserveAspect = true;
             c.Glyph = NewRect("glyph", c.Rect).gameObject.AddComponent<Image>();
             c.Glyph.preserveAspect = true;
+            c.Label = NewText(c.Rect, "FN", 60);
+            Anchor((RectTransform)c.Label.transform, new Vector2(0.18f, 0.2f), new Vector2(0.82f, 0.8f));
             Dress(c);
             buttons.Add(c);
             return c;
@@ -397,7 +547,7 @@ namespace IOSPort
         // Each action's own art has a shape; that one is drawn as is, the others as a frame around its symbol.
         static string OwnShape(Role role)
         {
-            if (role.Id == "menu" || role.Id == "inventory")
+            if (role.Id == "menu" || role.Id == "inventory" || role.Id == FnRole)
                 return "square";
             var r = role.Sprite != null ? role.Sprite.rect : new Rect(0, 0, 1, 1);
             return r.width / r.height > 1.4f ? "wide" : "round";
@@ -410,6 +560,17 @@ namespace IOSPort
         void Dress(Control c)
         {
             string shape = ShapeOf(c);
+            c.Label.gameObject.SetActive(IsFn(c));
+            if (IsFn(c))
+            {
+                // No art of its own: an outline with "FN" in it. (The glyph stays on so Place draws the outline.)
+                c.Image.sprite = frames[shape];
+                c.Glyph.sprite = null;
+                c.Glyph.gameObject.SetActive(true);
+                c.Glyph.enabled = false;
+                return;
+            }
+            c.Glyph.enabled = true;
             bool drawn = c.Role.Glyph != null && (shape != OwnShape(c.Role) || GlyphSpots.ContainsKey(c.Role.Id));
             c.Image.sprite = drawn ? frames[shape] : c.Role.Sprite;
             c.Glyph.sprite = c.Role.Glyph;
@@ -465,8 +626,10 @@ namespace IOSPort
 
             // Remap mode shows the opacity too, so FADE - / + can be seen working (its panels ignore it).
             group.alpha = full || showTitle ? layout.opacity : 0f;
+            // FN is on the title screens too: mods can have menus there.
             foreach (var c in buttons)
-                c.Rect.gameObject.SetActive(full);
+                c.Rect.gameObject.SetActive(full || showTitle && IsFn(c));
+            UpdateFKeys((showGame || showTitle) && !remapping && !settingsOpen);
             // The settings gear is always there on the title screens and in the pause menu.
             gear.gameObject.SetActive((onTitle || paused) && !remapping && !settingsOpen);
             if (Debug.isDebugBuild)
@@ -512,7 +675,12 @@ namespace IOSPort
             pad?.ReleaseAll();
             ResetButtons();
             if (onTitle)
-                UpdateTitle(showTitle);
+            {
+                var taken = new HashSet<int>(fkeyFingers);
+                if (showTitle)
+                    UpdateFnButtons(taken);
+                UpdateTitle(showTitle, taken);
+            }
             else
                 ReleaseMovement();
         }
@@ -545,14 +713,14 @@ namespace IOSPort
             return gm != null && gm.GameState == GameState.MAIN_MENU;
         }
 
-        void UpdateTitle(bool showMovement)
+        void UpdateTitle(bool showMovement, HashSet<int> taken)
         {
             if (!showMovement || pad == null)
             {
                 ReleaseMovement();
                 return;
             }
-            UpdateMovement(new HashSet<int>(), titleScreen: true);
+            UpdateMovement(taken, titleScreen: true);
         }
 
         void OpenSettings()
@@ -579,6 +747,8 @@ namespace IOSPort
                 touches[0] = Input.mousePosition;
             foreach (var t in TestTouches) // scripted touches (TouchScript), in safe-area fractions
                 touches[100 + t.Key] = new Vector2(safeArea.x + t.Value.x * safeArea.width, safeArea.y + t.Value.y * safeArea.height);
+            if (ModsScreen.Showing)
+                touches.Clear(); // all taps are for the MODS screen
 
             newTouches.Clear();
             foreach (var id in touches.Keys)
@@ -592,6 +762,8 @@ namespace IOSPort
         {
             foreach (var c in buttons)
             {
+                if (IsFn(c))
+                    continue; // UpdateFnButtons keeps track of it, title screens included
                 c.Pressed = c.Forwarded = false;
                 c.PressedAt = -1f;
                 c.TapUntil = -1f;
@@ -608,14 +780,17 @@ namespace IOSPort
             var handler = ManagerSingleton<InputHandler>.UnsafeInstance;
             var actions = handler != null ? handler.inputActions : null;
 
-            // Buttons first, so a touch on a button never grabs the stick.
-            var onButton = new HashSet<int>();
+            // Buttons first, so a touch on a button never grabs the stick. The F-key bar comes before both.
+            var onButton = new HashSet<int>(fkeyFingers);
+            UpdateFnButtons(onButton);
             foreach (var c in buttons)
             {
+                if (IsFn(c))
+                    continue;
                 bool pressed = false;
                 foreach (var t in touches)
                 {
-                    if (t.Key != stickFinger && Contains(c, t.Value, 1.1f))
+                    if (t.Key != stickFinger && !fkeyFingers.Contains(t.Key) && Contains(c, t.Value, 1.1f))
                     {
                         pressed = true;
                         onButton.Add(t.Key);
@@ -654,6 +829,8 @@ namespace IOSPort
             bool inMenu = gm != null && (gm.isPaused || inventoryOpen);
             foreach (var c in buttons)
             {
+                if (IsFn(c))
+                    continue;
                 bool chordButton = c.Role.Id == "menu" || c.Role.Id == "inventory";
                 if (c.Pressed && !c.Forwarded && !(chordButton && chordLatched))
                 {
@@ -831,7 +1008,7 @@ namespace IOSPort
         void Style(Control c)
         {
             bool lit = c.Pressed && (c.Forwarded || remapping);
-            c.Image.color = c.Glyph.color = remapping && c == selected ? new Color(1f, 0.82f, 0.4f, 1f) : new Color(1f, 1f, 1f, lit ? 1f : 0.8f);
+            c.Image.color = c.Glyph.color = c.Label.color = remapping && c == selected ? new Color(1f, 0.82f, 0.4f, 1f) : new Color(1f, 1f, 1f, lit ? 1f : 0.8f);
             c.Rect.localScale = Vector3.one * (c.Pressed && !remapping ? 0.92f : 1f);
         }
 
@@ -849,7 +1026,7 @@ namespace IOSPort
         {
             remapping = true;
             selected = null;
-            selectedStick = false;
+            selectedStick = selectedBar = false;
             dragFinger = -1;
             moveHistory.Clear();
             DisarmReset();
@@ -873,7 +1050,7 @@ namespace IOSPort
         {
             remapping = false;
             selected = null;
-            selectedStick = false;
+            selectedStick = selectedBar = false;
             foreach (var h in huds)
                 h.Rect.gameObject.SetActive(false);
             if (countersShown)
@@ -897,6 +1074,8 @@ namespace IOSPort
                 Style(c);
             }
             TintMovement(selectedStick ? new Color(1f, 0.82f, 0.4f, 1f) : Color.white);
+            if (HasFn)
+                fkeys.Style(true, selectedBar, _ => false);
             PlaceHudBoxes();
 
             // MENU + INV again leaves remap mode.
@@ -930,9 +1109,9 @@ namespace IOSPort
                     // Finger lifted: a tap (no real movement) on a button opens the action picker.
                     if (!dragMoved && selected != null)
                         OpenRolePicker();
-                    if (!dragMoved && selectedStick)
+                    if (!dragMoved && (selectedStick || selectedBar))
                         stickMenu.gameObject.SetActive(true);
-                    var moved = selectedStick ? stickItem : selected?.Item;
+                    var moved = selectedStick ? stickItem : selectedBar ? fkeyItem : selected?.Item;
                     if (dragMoved && moved != null)
                     {
                         if (!moveHistory.TryGetValue(moved, out var history))
@@ -950,15 +1129,30 @@ namespace IOSPort
                     SetHudOffset(selected, hudDragStartOffset + (p - dragStart) / Screen.height);
                     return;
                 }
+                if (dragMoved && selectedBar && dragEdge != 0)
+                {
+                    // The other edge stays where it was.
+                    float edge = Mathf.Clamp01((p.x - safeArea.x) / safeArea.width);
+                    float left = dragEdge < 0 ? edge : dragFixedEdge, right = dragEdge < 0 ? dragFixedEdge : edge;
+                    float min = FKeyBar.MinWidth(fkeyItem.size, safeArea);
+                    if (right - left < min)
+                    {
+                        if (dragEdge < 0) left = right - min; else right = left + min;
+                    }
+                    fkeyItem.w = right - left;
+                    fkeyItem.x = (left + right) * 0.5f;
+                    PlaceFKeys();
+                    return;
+                }
                 if (dragMoved)
                 {
                     var target = p + dragOffset;
-                    var item = selectedStick ? stickItem : selected?.Item;
+                    var item = selectedStick ? stickItem : selectedBar ? fkeyItem : selected?.Item;
                     if (item != null)
                     {
                         item.x = Mathf.Clamp01((target.x - safeArea.x) / safeArea.width);
                         item.y = Mathf.Clamp01((target.y - safeArea.y) / safeArea.height);
-                        if (selectedStick) PlaceStick(); else Place(selected);
+                        if (selectedStick) PlaceStick(); else if (selectedBar) PlaceFKeys(); else Place(selected);
                     }
                 }
                 return;
@@ -972,15 +1166,22 @@ namespace IOSPort
                 if (rolePicker.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(rolePicker, point)
                     || stickMenu.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(stickMenu, point))
                     continue;
-                var hit = buttons.FindLast(c => Contains(c, point, 1f));
-                bool stickHit = hit == null && InMovementBox(point, 1f);
-                if (hit == null && !stickHit)
+                // The F-key bar is drawn over the buttons, so it gets first pick.
+                int edge = HasFn ? fkeys.EdgeAt(point) : 0;
+                bool barHit = edge != 0 || HasFn && fkeys.Contains(point);
+                var hit = barHit ? null : buttons.FindLast(c => Contains(c, point, 1f));
+                bool stickHit = !barHit && hit == null && InMovementBox(point, 1f);
+                if (!barHit && hit == null && !stickHit)
                     hit = HudBoxAt(point);
                 rolePicker.gameObject.SetActive(false);
                 stickMenu.gameObject.SetActive(false);
                 selected = hit;
                 selectedStick = stickHit;
-                var item = stickHit ? stickItem : hit?.Item;
+                selectedBar = barHit;
+                dragEdge = edge;
+                if (barHit)
+                    dragFixedEdge = edge < 0 ? fkeyItem.x + fkeyItem.w * 0.5f : fkeyItem.x - fkeyItem.w * 0.5f;
+                var item = stickHit ? stickItem : barHit ? fkeyItem : hit?.Item;
                 if (item != null)
                     dragFrom = new Vector2(item.x, item.y);
                 if (IsHud(hit))
@@ -990,12 +1191,12 @@ namespace IOSPort
                     dragMoved = false;
                     hudDragStartOffset = new Vector2(hit.Item.x, hit.Item.y);
                 }
-                else if (hit != null || stickHit)
+                else if (hit != null || stickHit || barHit)
                 {
                     dragFinger = id;
                     dragStart = point;
                     dragMoved = false;
-                    dragOffset = (stickHit ? ringCenter : hit.Rect.anchoredPosition) * canvas.scaleFactor - point;
+                    dragOffset = (stickHit ? ringCenter : barHit ? fkeys.Rect.anchoredPosition : hit.Rect.anchoredPosition) * canvas.scaleFactor - point;
                 }
                 UpdateRemapHint();
                 break;
@@ -1032,6 +1233,11 @@ namespace IOSPort
             if (IsHud(selected))
             {
                 remapHint.text = "HUD (" + HudName(selected.Item.hud) + ") selected: drag to move it, tap it to split it up or delete it.";
+                return;
+            }
+            if (selectedBar)
+            {
+                remapHint.text = "F-key bar selected: drag to move it, drag its left or right edge to make it narrower (more rows) or wider. SIZE - / + for bigger keys, tap it to MOVE BACK.";
                 return;
             }
             string what = selectedStick ? "Movement control" : selected != null ? selected.Role.Name : null;
@@ -1100,7 +1306,7 @@ namespace IOSPort
         // those run out, to its default spot.
         void MoveBack(Control c)
         {
-            var item = c != null ? c.Item : stickItem;
+            var item = c != null ? c.Item : selectedBar ? fkeyItem : stickItem;
             Vector2 to;
             if (moveHistory.TryGetValue(item, out var history) && history.Count > 0)
             {
@@ -1118,7 +1324,7 @@ namespace IOSPort
             {
                 item.x = to.x;
                 item.y = to.y;
-                PlaceStick();
+                if (selectedBar) PlaceFKeys(); else PlaceStick();
             }
             else if (IsHud(c))
                 SetHudOffset(c, to);
@@ -1140,6 +1346,7 @@ namespace IOSPort
 
         void KeepRemapUiOnTop()
         {
+            fkeys?.Rect.SetAsLastSibling();
             remapPanel.SetAsLastSibling();
             rolePicker.SetAsLastSibling();
             stickMenu.SetAsLastSibling();
@@ -1386,7 +1593,12 @@ namespace IOSPort
             void Close() => rolePicker.gameObject.SetActive(false);
 
             int cols = 6, i = 0;
+            var pickable = new List<(string id, string name)>();
             foreach (var (id, name, _) in RoleDefs)
+                pickable.Add((id, name));
+            if (roles.ContainsKey(FnRole))
+                pickable.Add((FnRole, "F Keys"));
+            foreach (var (id, name) in pickable)
             {
                 var role = roles[id];
                 float x0 = (i % cols) / (float)cols;
@@ -1400,10 +1612,15 @@ namespace IOSPort
                         SetRole(selected, role);
                     Close();
                 });
-                var icon = NewRect("icon", cell).gameObject.AddComponent<Image>();
-                icon.sprite = role.Sprite;
-                icon.preserveAspect = true;
-                Anchor((RectTransform)icon.transform, new Vector2(0.1f, 0.3f), new Vector2(0.9f, 0.96f));
+                if (role.Sprite != null)
+                {
+                    var icon = NewRect("icon", cell).gameObject.AddComponent<Image>();
+                    icon.sprite = role.Sprite;
+                    icon.preserveAspect = true;
+                    Anchor((RectTransform)icon.transform, new Vector2(0.1f, 0.3f), new Vector2(0.9f, 0.96f));
+                }
+                else
+                    Anchor((RectTransform)NewText(cell, "FN", 40).transform, new Vector2(0.1f, 0.3f), new Vector2(0.9f, 0.96f));
                 var label = NewText(cell, name, 22);
                 Anchor((RectTransform)label.transform, new Vector2(0f, 0f), new Vector2(1f, 0.3f));
                 i++;
@@ -1488,7 +1705,7 @@ namespace IOSPort
             Anchor((RectTransform)NewText(back, "MOVE BACK", 24).transform, Vector2.zero, Vector2.one);
             panelButtons.Add((back, () =>
             {
-                if (selectedStick)
+                if (selectedStick || selectedBar)
                     MoveBack(null);
             }));
             stickMenu.gameObject.SetActive(false);
@@ -1577,11 +1794,11 @@ namespace IOSPort
 
         void Resize(float factor)
         {
-            var item = selectedStick ? stickItem : IsHud(selected) ? null : selected?.Item;
+            var item = selectedStick ? stickItem : selectedBar ? fkeyItem : IsHud(selected) ? null : selected?.Item;
             if (item == null)
                 return;
-            item.size = Mathf.Clamp(item.size * factor, 0.06f, 0.6f);
-            if (selectedStick) PlaceStick(); else Place(selected);
+            item.size = Mathf.Clamp(item.size * factor, 0.06f, selectedBar ? 0.2f : 0.6f);
+            if (selectedStick) PlaceStick(); else if (selectedBar) PlaceFKeys(); else Place(selected);
             SaveLayout();
         }
 
@@ -1595,14 +1812,17 @@ namespace IOSPort
             buttons.Clear();
             huds.Clear();
             layout.items = defaults.items;
+            layout.fnAdded = defaults.fnAdded;
             ApplyHudLayout();
             stickItem = layout.items.Find(i => i.id == "stick");
+            if (fkeys != null)
+                fkeyItem = layout.items.Find(i => i.id == FKeysId);
             foreach (var item in layout.items)
-                if (item.id != "stick")
+                if (item.id != "stick" && item.id != FKeysId)
                     AddControl(item);
             KeepRemapUiOnTop();
             selected = null;
-            selectedStick = false;
+            selectedStick = selectedBar = false;
             Relayout();
             SaveLayout();
             UpdateRemapHint();
@@ -1617,6 +1837,7 @@ namespace IOSPort
             PlaceStick();
             foreach (var c in buttons)
                 Place(c);
+            PlaceFKeys();
             // Settings gear: top-left corner (MAP and MENU are top-right in game).
             float g = 0.1f * safeArea.height / canvas.scaleFactor;
             gear.anchorMin = gear.anchorMax = Vector2.zero;

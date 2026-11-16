@@ -46,7 +46,8 @@ namespace IOSPort.Mods
                 AddInternalLogSource("BepInEx.Logging.HarmonyLogSource"); // HarmonyX warnings, as on PC
                 log = Logger.CreateLogSource("BepInEx");
                 typeof(ThreadingHelper).GetMethod("Initialize", BindingFlags.Static | BindingFlags.NonPublic)?.Invoke(null, null);
-                log.LogMessage("BepInEx 5 (iOS hardcoded mods) - " + Application.productName + " " + Application.version);
+                UserMods.Init(bundled);
+                log.LogMessage("BepInEx 5 (iOS " + (UserMods.Enabled ? "mod loader" : "hardcoded mods") + ") - " + Application.productName + " " + Application.version);
 
                 RegisterHooks(bundled);
                 LoadPlugins(bundled);
@@ -144,27 +145,30 @@ namespace IOSPort.Mods
         static void LoadPlugins(string bundled)
         {
             // plugins.txt: one "AssemblyName|relative/path/in/plugins/Mod.dll" per line
-            var candidates = new List<PluginInfo>();
-            var pluginTypes = new Dictionary<PluginInfo, Type>();
+            var sources = new List<(Assembly assembly, string location)>();
             foreach (string line in File.ReadAllLines(Path.Combine(bundled, ManifestFile)))
             {
                 var parts = line.Split('|');
                 if (parts.Length < 2)
                     continue;
                 string assemblyName = parts[0], relative = parts[1];
-                string location = Path.Combine(Paths.PluginPath, relative);
-                assemblyLocations[assemblyName] = location;
-
-                Assembly assembly;
                 try
                 {
-                    assembly = Assembly.Load(assemblyName);
+                    sources.Add((Assembly.Load(assemblyName), Path.Combine(Paths.PluginPath, relative)));
                 }
                 catch (Exception e)
                 {
                     log.LogError("Mod assembly " + assemblyName + " is missing from the build: " + e.Message);
-                    continue;
                 }
+            }
+            if (UserMods.Enabled)
+                sources.AddRange(UserMods.Load(bundled, log));
+
+            var candidates = new List<PluginInfo>();
+            var pluginTypes = new Dictionary<PluginInfo, Type>();
+            foreach (var (assembly, location) in sources)
+            {
+                assemblyLocations[assembly.GetName().Name] = location;
 
                 Type[] types;
                 try { types = assembly.GetTypes(); }
@@ -215,6 +219,7 @@ namespace IOSPort.Mods
                 if (missing.Count > 0)
                 {
                     log.LogError("Could not load [" + info + "] because it has missing dependencies: " + string.Join(", ", missing.ToArray()));
+                    UserModError(pluginTypes[info], "needs " + string.Join(", ", missing.ToArray()) + " (add that mod too)");
                     failed.Add(info.Metadata.GUID);
                     continue;
                 }
@@ -222,12 +227,14 @@ namespace IOSPort.Mods
                 if (incompatible.Count > 0)
                 {
                     log.LogError("Could not load [" + info + "] because it is incompatible with: " + string.Join(", ", incompatible.ToArray()));
+                    UserModError(pluginTypes[info], "doesn't work together with " + string.Join(", ", incompatible.ToArray()));
                     continue;
                 }
 
                 try
                 {
                     log.LogInfo("Loading [" + info + "]");
+                    UserMods.Mods.Find(m => m.Assembly == pluginTypes[info].Assembly)?.Plugins.Add(info.Metadata.Name + " " + info.Metadata.Version);
                     Chainloader.PluginInfos[info.Metadata.GUID] = info;
                     var instance = (BaseUnityPlugin)manager.AddComponent(pluginTypes[info]);
                     SetInfo(info, "Instance", instance);
@@ -238,9 +245,17 @@ namespace IOSPort.Mods
                     Chainloader.PluginInfos.Remove(info.Metadata.GUID);
                     failed.Add(info.Metadata.GUID);
                     log.LogError("Error loading [" + info + "] : " + e);
+                    UserModError(pluginTypes[info], "crashed while starting: " + (e.InnerException ?? e).Message);
                 }
             }
             log.LogMessage("Chainloader startup complete (" + loaded.Count + " loaded, " + failed.Count + " failed)");
+        }
+
+        static void UserModError(Type pluginType, string error)
+        {
+            var mod = UserMods.Mods.Find(m => m.Assembly == pluginType.Assembly);
+            if (mod != null && mod.Error == null)
+                mod.Error = error;
         }
 
         static IEnumerable<PluginInfo> SortByDependencies(Dictionary<string, PluginInfo> byGuid)

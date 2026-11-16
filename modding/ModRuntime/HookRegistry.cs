@@ -18,12 +18,15 @@ namespace IOSPort.Mods
     // the normal Harmony API (PatchAll, Patch, Unpatch) and their prefixes/postfixes run from here.
     public static class HookRegistry
     {
-        const int MaxHooks = 65536;
+        // Mod loader builds hook every game method.
+        const int MaxHooks = 1 << 18;
 
         // Read by the woven stubs; Active[id] is true while the method has patches.
         public static readonly bool[] Active = new bool[MaxHooks];
 
-        static readonly MethodBase[] originals = new MethodBase[MaxHooks];
+        // Clones are looked up when a method is first patched (there can be a lot of hook points).
+        static readonly RuntimeMethodHandle[] cloneHandles = new RuntimeMethodHandle[MaxHooks];
+        static readonly RuntimeTypeHandle[] cloneTypes = new RuntimeTypeHandle[MaxHooks];
         static readonly MethodInfo[] clones = new MethodInfo[MaxHooks];
         static readonly HookEntry[] entries = new HookEntry[MaxHooks];
         static readonly Dictionary<IntPtr, int> idsByHandle = new Dictionary<IntPtr, int>();
@@ -37,12 +40,10 @@ namespace IOSPort.Mods
         // Called from the generated IOSPortGenerated.HookIds.Register() in each woven assembly.
         public static void Map(int id, RuntimeMethodHandle original, RuntimeTypeHandle originalType, RuntimeMethodHandle clone, RuntimeTypeHandle cloneType)
         {
-            var originalMethod = MethodBase.GetMethodFromHandle(original, originalType);
-            var cloneMethod = (MethodInfo)MethodBase.GetMethodFromHandle(clone, cloneType);
             lock (locker)
             {
-                originals[id] = originalMethod;
-                clones[id] = cloneMethod;
+                cloneHandles[id] = clone;
+                cloneTypes[id] = cloneType;
                 idsByHandle[original.Value] = id;
                 RegisteredCount++;
             }
@@ -62,14 +63,17 @@ namespace IOSPort.Mods
                     {
                         string name = Describe(original);
                         MissingHooks.Add(name);
-                        Log.LogWarning("A mod patched " + name + ", which has no hook point in this build. " +
-                                       "That patch won't run. Run ./build again after copying BepInEx/iosport/missing-hooks.txt from the phone into the BepInEx folder.");
+                        Log.LogWarning("A mod patched " + name + ", which has no hook point in this build. That patch won't run. " + (UserMods.Enabled
+                            ? "(Constructors, generic methods and Unity engine functions can't be patched on iPhone.)"
+                            : "Run ./build again after copying BepInEx/iosport/missing-hooks.txt from the phone into the BepInEx folder."));
                         ModLoader.WriteMissingHooks();
                     }
                     return null;
                 }
             }
 
+            if (clones[id] == null)
+                clones[id] = (MethodInfo)MethodBase.GetMethodFromHandle(cloneHandles[id], cloneTypes[id]);
             var entry = HookEntry.Create(id, original, clones[id], patchInfo);
             lock (locker)
             {

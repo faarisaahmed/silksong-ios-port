@@ -6,26 +6,48 @@
 #   ./build --sim           -> builds and runs it in the iOS Simulator instead (for testing)
 #   ./build --bepinex <dir> -> use a different BepInEx folder
 #   ./build --bundle-id <id> -> change the app's bundle id (to install it next to another copy)
+#   ./build --mod-loader    -> output/Silksong-ModLoader.ipa: no mods built in; it loads mods put in the Files app
+#                              (needs internet once, for HybridCLR, and uses its own copy of the project: work-mods)
 set -euo pipefail
 
 HERE=${0:A:h}
-WORK=$HERE/work
+WORK=
 SIM=0
-NAME=Silksong-Modded
-BEPINEX=$HERE/BepInEx
-BUNDLE_ID=com.personal.silksong
+MODLOADER=0
+NAME=
+BEPINEX=
+BUNDLE_ID=
 while (( $# )); do
   case $1 in
     --sim) SIM=1 ;;
+    --mod-loader) MODLOADER=1 ;;
     --name) NAME=$2; shift ;;
     --bepinex) BEPINEX=${2:A}; shift ;;
     --bundle-id) BUNDLE_ID=$2; shift ;;
     --work) WORK=${2:A}; shift ;;
-    -h|--help) sed -n '2,9p' $0; exit 0 ;;
+    -h|--help) sed -n '2,11p' $0; exit 0 ;;
     *) echo "unknown option $1"; exit 2 ;;
   esac
   shift
 done
+
+if (( MODLOADER )); then
+  : ${WORK:=$HERE/work-mods} ${NAME:=Silksong-ModLoader} ${BUNDLE_ID:=com.personal.silksong.mods}
+  # The mod loader gets its own copy of the project (HybridCLR changes how it compiles). On APFS the copy shares
+  # the original's disk space until files change.
+  if [[ ! -f $WORK/paths.env ]]; then
+    print -P "%F{cyan}==>%f Making the mod loader's copy of the Unity project ($WORK)"
+    [[ -f $HERE/work/.done/import ]] || { print -P "%F{red}Run ./setup first%f"; exit 1; }
+    mkdir -p $WORK/build
+    cp -c -R $HERE/work/ripped $HERE/work/tools $HERE/work/.done $WORK/ 2>/dev/null || cp -R $HERE/work/ripped $HERE/work/tools $HERE/work/.done $WORK/
+    cp $HERE/work/*.tsv $HERE/work/*.jsonl $WORK/ 2>/dev/null || true
+    # The update step regenerates shaders from these; without them it would make stand-ins and rebuild every asset.
+    for d in decompiled_shaders tmp_shaders removed-plugins; do [[ -d $HERE/work/$d ]] && cp -R $HERE/work/$d $WORK/; done
+    sed "s#$HERE/work/#$WORK/#" $HERE/work/paths.env > $WORK/paths.env
+  fi
+  if [[ -z $BEPINEX ]]; then BEPINEX=$WORK/no-built-in-mods; mkdir -p $BEPINEX/plugins; fi
+fi
+: ${WORK:=$HERE/work} ${NAME:=Silksong-Modded} ${BEPINEX:=$HERE/BepInEx} ${BUNDLE_ID:=com.personal.silksong}
 
 step() { print -P "%F{cyan}==>%f $*"; }
 fail() { print -P "%F{red}build failed:%f $*"; print "Logs: $LOG"; exit 1; }
@@ -75,11 +97,30 @@ $DOTNET build -c Release -o $TOOLS/weaver $HERE/modding/Weaver >$LOG/tools.log 2
 $DOTNET build -c Release -o $TOOLS/runtime -p:UnityManaged=$UNITY_DIR/Unity.app/Contents/Managed/UnityEngine $HERE/modding/ModRuntime >>$LOG/tools.log 2>&1 \
   || fail "couldn't build the mod runtime (see tools.log)"
 cp $HERE/modding/Unity/ModsBuild.cs $PROJECT/Assets/Editor/IOSPort/ModsBuild.cs
+PLAYER_METHOD=IOSPort.IOSBuild.BuildPlayerOnly
+if (( MODLOADER )); then
+  cp $HERE/modding/Unity/ModLoaderBuild.cs $PROJECT/Assets/Editor/IOSPort/ModLoaderBuild.cs
+  PLAYER_METHOD=IOSPort.ModLoaderBuild.BuildPlayer
+  python3 -I -c '
+import json, sys
+p = sys.argv[1]
+m = json.load(open(p))
+url = "https://github.com/focus-creative-games/hybridclr_unity.git#v9.1.0"
+if m["dependencies"].get("com.code-philosophy.hybridclr") != url:
+    m["dependencies"]["com.code-philosophy.hybridclr"] = url
+    json.dump(m, open(p, "w"), indent=2)
+' $PROJECT/Packages/manifest.json
+  if [[ ! -f $PROJECT/Library/HybridCLR/LocalIl2CppData-OSXEditor/il2cpp/libil2cpp/hybridclr/generated/libil2cpp-version.txt ]]; then
+    step "Installing HybridCLR (lets the game load mod DLLs on the phone; only this once)"
+    $UNITY -batchmode -quit -projectPath $PROJECT -executeMethod IOSPort.ModLoaderBuild.Install -logFile $LOG/hybridclr.log \
+      || fail "couldn't install HybridCLR (see hybridclr.log)"
+  fi
+fi
 
 step "Reading mods from $BEPINEX"
 $DOTNET $TOOLS/weaver/Weaver.dll prepare --bepinex $BEPINEX --project $PROJECT \
   --runtime $TOOLS/runtime/IOSPort.ModRuntime.dll --vendor $HERE/modding/vendor/core --weaver $TOOLS/weaver/Weaver.dll \
-  2>&1 | tee $LOG/prepare.log
+  --mod-loader $MODLOADER 2>&1 | tee $LOG/prepare.log
 (( ${pipestatus[1]} == 0 )) || fail "couldn't read the mods"
 
 # Game DLLs that ship precompiled (PlayMaker, TeamCherry.*, ...) are woven in place and restored afterwards.
@@ -100,7 +141,7 @@ fi
 
 if (( SIM )); then XCODE=$WORK/build/XcodeSim; SIMARG=-iosportSimulator; else XCODE=$WORK/build/Xcode; SIMARG=; fi
 step "Building the iOS player with Unity (about 15-25 minutes)"
-$UNITY -batchmode -quit -projectPath $PROJECT -executeMethod IOSPort.IOSBuild.BuildPlayerOnly \
+$UNITY -batchmode -quit -projectPath $PROJECT -executeMethod $PLAYER_METHOD \
   -iosportOut $XCODE -iosportBundleId $BUNDLE_ID ${SIMARG:+$SIMARG} -logFile $LOG/unity.log || {
     grep -E "error CS|\[IOSPort\]|Exception|BuildFailed|weaver failed" $LOG/unity.log | head -30
     fail "Unity build failed (see unity.log)"

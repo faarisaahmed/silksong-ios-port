@@ -10,6 +10,9 @@
     <NoWarn>MSB3277;CS8618</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Same Mono.Cecil BepInEx ships, so patchers and the weaver share AssemblyDefinition types. -->
     <Reference Include="Mono.Cecil"><HintPath>../vendor/core/Mono.Cecil.dll</HintPath></Reference>
     <Reference Include="Mono.Cecil.Rocks"><HintPath>../vendor/core/Mono.Cecil.Rocks.dll</HintPath></Reference>
