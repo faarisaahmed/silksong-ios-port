@@ -190,6 +190,8 @@ Other options:
 
 To remove a mod, delete its folder from `BepInEx/plugins` and run `./build` again.
 
+A `BepInEx` folder from r2modman or Gale works as it is, including the libraries they put in `BepInEx/core` (MonoDetour). If a mod needs one of the common libraries in `modding/libraries.txt` (MonoDetour, UnityHelper, WavLib, FsmUtil, I18N) and the folder doesn't have it, `./build` downloads it from Thunderstore and adds it.
+
 ### On the phone
 
 In the Files app under **On My iPhone > Silksong**:
@@ -203,7 +205,7 @@ In the Files app under **On My iPhone > Silksong**:
 
 On PC, BepInEx loads mod DLLs while the game is running, and Harmony rewrites game functions in memory. iOS doesn't allow apps to load or change code at runtime, so `./build` does that work ahead of time and compiles everything into the app. Most mods work fine this way, but some things can't be done ahead of time:
 
-- **Harmony transpilers and IL manipulators** (they rewrite code). They're skipped, and the mod's other patches still work.
+- **Harmony transpilers and IL manipulators, and MonoDetour ILHooks** (they rewrite code). They're skipped, and the mod's other patches still work. MonoDetour Prefix and Postfix hooks (used by ModMenu and others) work like Harmony patches.
 - **MonoMod hooks** (`On.` / `IL.`), `Reflection.Emit`, and loading DLLs at runtime.
 - **Asset bundles made for PC.** Unity bundles only work on the platform they were built for, so custom models and similar won't load. PNG, WAV and text files from mods are fine.
 - **BepInEx 6 mods.** Only BepInEx 5 is supported.
@@ -220,17 +222,17 @@ If a mod mostly works but one feature doesn't, it's usually one of these.
 
 This builds an IPA with no mods in it that loads mods on the phone instead, so mods can be added without a Mac. It uses [HybridCLR](https://github.com/focus-creative-games/hybridclr) to run the mods' code, and every game method gets a hook point ahead of time so Harmony patches have something to attach to. It installs as its own app, **Silksong Mods** (bundle id `com.personal.silksong.mods`), next to the normal one. Use IMPORT SAVES in the settings panel to bring a save over.
 
-The first run needs an internet connection to download HybridCLR, and makes its own copy of the Unity project in `work-mods`. On a Mac's normal APFS disk that copy shares space with `work` until files in it change.
+The first run needs an internet connection to download HybridCLR and the libraries, and makes its own copy of the Unity project in `work-mods`. On a Mac's normal APFS disk that copy shares space with `work` until files in it change.
 
 On the phone:
 
 - **MODS** on the title screen lists the mods and whether each one loaded, turns them off and on, deletes them, and adds new ones: ADD MODS opens the Files picker, and takes a mod's `.dll` or its whole `.zip` from Thunderstore or Nexus. Mods load when the game starts, so quit (QUIT TO APPLY) and open it again after a change.
 - Or copy mods into **Files > Silksong Mods > BepInEx > plugins** yourself, unzipped like on PC. Turned off mods go to `BepInEx/disabled`.
-- Mods still need their dependencies. MODS shows what's missing ("needs Silksong.ModMenu...").
+- The libraries in `modding/libraries.txt` (MonoDetour, UnityHelper, WavLib, FsmUtil, I18N) are built in, like BepInEx and Harmony, so mods that need them work without adding them. Other dependencies have to be added like any mod; MODS shows what's missing ("needs Silksong.ModMenu...").
 - **FN** (top right, next to MAP) opens a bar of F1 to F12 keys for mod menus. Tap FN or the bar's X to close it. In the layout editor (MENU + INV) the bar can be moved, and dragging its left or right edge makes it narrower or wider; the keys wrap onto more rows when it's narrow. FN can be deleted or added back like any button.
 - Taps work as mouse clicks, so mod windows with buttons and sliders can be used directly.
 
-On top of the limits above, mods loaded this way can't patch Unity engine functions (like `AudioSource.Play` or `SpriteRenderer.sprite`) or constructors. Patches like that show up in `LogOutput.log` as "has no hook point" and are skipped. Mods built in with `./build` don't have the engine function limit.
+On top of the limits above, mods loaded this way can't patch Unity engine functions (like `AudioSource.Play` or `SpriteRenderer.sprite`) or constructors. Patches like that show up in `LogOutput.log` as "has no hook point" and are skipped. Mods built in with `./build` don't have the engine function limit. Rarely, a mod passes the game a callback with an unusual mix of types that the build didn't prepare a bridge for; that shows up in the log as `NotSupportNative2Managed`. `modding/Unity/ModLoaderBridges.cs` lists the shapes that are covered, and adding the missing one there fixes it.
 
 ---
 
@@ -322,6 +324,7 @@ Everything setup and build make goes in `work/` (and `work-mods/` for the mod lo
 - Hollow Knight: Silksong is made by Team Cherry. Buy it. This repo doesn't contain the game, and IPAs built with it contain your copy of the game, so don't share them.
 - [AssetRipper](https://github.com/AssetRipper/AssetRipper), [AddressablesTools](https://github.com/nesrak1/AddressablesTools) and [AssetsTools.NET](https://github.com/nesrak1/AssetsTools.NET) do the heavy lifting for reading the game.
 - `modding/vendor/core` contains [BepInEx](https://github.com/BepInEx/BepInEx) 5.4.23.2 (LGPL-2.1), [HarmonyX](https://github.com/BepInEx/HarmonyX) (MIT), [Mono.Cecil](https://github.com/jbevain/cecil) (MIT) and [MonoMod](https://github.com/MonoMod/MonoMod) (MIT), unchanged.
+- The libraries in `modding/libraries.txt` aren't in this repo; `./build` downloads them from Thunderstore: [MonoDetour](https://github.com/MonoDetour/MonoDetour) (MIT), [WavLib](https://github.com/SFGrenade/WavLib), [UnityHelper](https://github.com/silksong-modding/Silksong.UnityHelper), [FsmUtil](https://github.com/silksong-modding/Silksong.FsmUtil) and [I18N](https://github.com/silksong-modding/Silksong.I18N) (EUPL-1.2).
 - The free version of AssetRipper doesn't export shaders. setup rebuilds almost all of them from the PC game's compiled shader code instead; a few (bloom, blur, the tracking trail and some lit shaders) are still approximations. Projects set up before this keep the approximations until setup is run again on the PC files.
 
 Port by FaarisPorts.

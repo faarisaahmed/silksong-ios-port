@@ -20,6 +20,8 @@ static class Prepare
         "MonoMod.Utils", "MonoMod.RuntimeDetour", "HarmonyXInterop", "BepInEx.Harmony", "0Harmony20", "BepInEx.Preloader",
     };
     static readonly string[] OptionalCore = { "HarmonyXInterop", "BepInEx.Harmony", "0Harmony20" };
+    // MonoDetour's BepInEx glue (log forwarding, HarmonyX interop); MonoDetours in the runtime does that job on iOS.
+    public static readonly string[] Replaced = { "0.com.github.MonoDetour.BepInEx.5", "com.github.MonoDetour.Interop.HarmonyX" };
 
     // Folders mods write their own output into; not worth shipping in the app.
     static readonly string[] SkippedFolders = { "Dumps", "TextDumps", "cache", "Cache", "logs", "Logs", "__MACOSX" };
@@ -32,6 +34,8 @@ static class Prepare
         public required string RelativePath; // inside BepInEx/plugins (or patchers)
         public required AssemblyDefinition Assembly;
         public bool IsPatcher;
+        public bool IsLibrary;   // from BepInEx/core or the bundled libraries
+        public bool Bundled;
         public string? Excluded;
     }
 
@@ -45,6 +49,9 @@ static class Prepare
         // Mod loader build: no mods built in; the phone loads them from the Files app (HybridCLR interprets them),
         // so every game method gets a hook point.
         bool modLoader = o.Get("mod-loader") == "1";
+        // Libraries most Silksong mods are built on (MonoDetour, UnityHelper, ...), downloaded by ./build. They're
+        // added when the BepInEx folder doesn't have them: always for the mod loader, otherwise when a mod needs them.
+        string? libraries = o.Get("libraries");
 
         string pluginsDir = Path.Combine(bepinex, "plugins");
         string patchersDir = Path.Combine(bepinex, "patchers");
@@ -58,6 +65,17 @@ static class Prepare
         var report = new Report();
         using var game = new GameAssemblies(project, new[] { vendor, Path.GetDirectoryName(runtimePath)!, UnityManaged(), UnityAot() });
         var mods = Collect(pluginsDir, false, report, game.Resolver).Concat(Collect(patchersDir, true, report, game.Resolver)).ToList();
+        // Mod managers put some libraries in BepInEx/core (MonoDetour does that).
+        foreach (var lib in Collect(Path.Combine(bepinex, "core"), false, report, game.Resolver, "../core/"))
+            if (!mods.Any(m => m.Name.Equals(lib.Name, StringComparison.OrdinalIgnoreCase)))
+                mods.Add(lib);
+        if (libraries != null)
+            foreach (var lib in Collect(libraries, false, report, game.Resolver, "../core/"))
+                if (!mods.Any(m => m.Name.Equals(lib.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    lib.Bundled = true;
+                    mods.Add(lib);
+                }
         foreach (var mod in mods)
             game.Resolver.Register(mod.Assembly);
 
@@ -84,11 +102,27 @@ static class Prepare
             }
         }
 
+        if (!modLoader)
+        {
+            // Bundled libraries only go in when an included mod uses them.
+            var needed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Need(ModAssembly m)
+            {
+                foreach (var r in m.Assembly.MainModule.AssemblyReferences)
+                    if (mods.FirstOrDefault(x => x.Excluded == null && x.Name.Equals(r.Name, StringComparison.OrdinalIgnoreCase)) is { } dep && needed.Add(dep.Name))
+                        Need(dep);
+            }
+            foreach (var m in mods.Where(m => m.Excluded == null && !m.Bundled))
+                Need(m);
+            mods.RemoveAll(m => m.Bundled && !needed.Contains(m.Name));
+        }
         var included = mods.Where(m => m.Excluded == null).ToList();
         var discovery = new Discovery(game);
         foreach (var mod in included.Where(m => !m.IsPatcher))
         {
             discovery.Scan(mod.Assembly.MainModule);
+            if (mod.Name.StartsWith("com.github.MonoDetour"))
+                continue; // MonoDetour itself is rewritten for iOS (Rewrites.PatchMonoDetour)
             foreach (var problem in Rewrites.Problems(mod.Assembly.MainModule))
                 report.Warn(mod.Name, problem);
         }
@@ -163,6 +197,8 @@ static class Prepare
                 report.Warn(mod.Name, $"AccessTools.FieldRefAccess for {u} can't be pre-built; it will fail on iOS");
             int fixedLocations = ModRewrites.PatchMod(mod.Assembly);
             ModRewrites.RedirectKeys(mod.Assembly.MainModule);
+            if (mod.Name == "com.github.MonoDetour")
+                Rewrites.PatchMonoDetour(mod.Assembly, runtime.MainModule);
             string target = Path.Combine(assetsOut, "Plugins", mod.Name + ".dll");
             mod.Assembly.Write(target);
             pluginFiles.Add(target);
@@ -222,6 +258,13 @@ static class Prepare
         File.WriteAllLines(Path.Combine(streamingOut, "iosport", "plugins.txt"),
             included.Where(m => !m.IsPatcher).Select(m => m.Name + "|" + m.RelativePath));
         File.WriteAllText(Path.Combine(streamingOut, "iosport", "build-stamp.txt"), DateTime.UtcNow.ToString("o"));
+        var builtIn = included.Where(m => m.IsLibrary).Select(m => m.Name + " " + m.Assembly.Name.Version).OrderBy(n => n).ToList();
+        File.WriteAllLines(Path.Combine(streamingOut, "iosport", "built-in.txt"), builtIn);
+        Directory.CreateDirectory(Path.Combine(streamingOut, "core"));
+        File.WriteAllText(Path.Combine(streamingOut, "core", "README.txt"),
+            "BepInEx and these libraries are built into the app, so mods that need them work without adding them:\n" +
+            string.Join("", new[] { "BepInEx 5.4.23", "HarmonyX", "MonoMod" }.Concat(builtIn).Select(n => "  " + n + "\n")) +
+            "DLLs put in this folder aren't loaded; mods go in plugins.\n");
         if (modLoader)
             File.WriteAllText(Path.Combine(streamingOut, "iosport", "mod-loader.txt"), "Mods in BepInEx/plugins are loaded when the game starts.\n");
         File.WriteAllText(Path.Combine(streamingOut, "README.txt"), modLoader
@@ -251,11 +294,13 @@ static class Prepare
 
         // ---- report ----
         Console.WriteLine();
-        Console.WriteLine($"Mods going into the build ({included.Count(m => !m.IsPatcher)}):");
-        foreach (var mod in included.Where(m => !m.IsPatcher))
+        Console.WriteLine($"Mods going into the build ({included.Count(m => !m.IsPatcher && !m.IsLibrary)}):");
+        foreach (var mod in included.Where(m => !m.IsPatcher && !m.IsLibrary))
             Console.WriteLine($"  + {mod.RelativePath}");
         foreach (var mod in included.Where(m => m.IsPatcher))
             Console.WriteLine($"  + patcher {mod.RelativePath}");
+        foreach (var mod in included.Where(m => m.IsLibrary))
+            Console.WriteLine($"  + library {mod.Name}{(mod.Bundled ? " (bundled)" : "")}");
         foreach (var mod in mods.Where(m => m.Excluded != null))
             Console.WriteLine($"  - {mod.RelativePath}: left out, {mod.Excluded}");
         int engineCount = entries.Count(e => e.Kind == HookWeaver.Kind.Call);
@@ -266,14 +311,14 @@ static class Prepare
         return 0;
     }
 
-    static List<ModAssembly> Collect(string dir, bool patchers, Report report, IAssemblyResolver resolver)
+    static List<ModAssembly> Collect(string dir, bool patchers, Report report, IAssemblyResolver resolver, string? libraryPrefix = null)
     {
         var result = new Dictionary<string, ModAssembly>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(dir))
             return new List<ModAssembly>();
         foreach (var file in Directory.GetFiles(dir, "*.dll", SearchOption.AllDirectories).OrderBy(f => f))
         {
-            string relative = Path.GetRelativePath(dir, file);
+            string relative = libraryPrefix + Path.GetRelativePath(dir, file);
             AssemblyDefinition asm;
             try
             {
@@ -287,12 +332,17 @@ static class Prepare
             string name = asm.Name.Name;
             if (CoreAssemblies.Contains(name, StringComparer.OrdinalIgnoreCase))
                 continue;
+            if (Replaced.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                report.Info(relative, "not needed on iOS (MonoDetour support is built in)");
+                continue;
+            }
             if (result.TryGetValue(name, out var existing))
             {
                 if (existing.Assembly.Name.Version >= asm.Name.Version)
                     continue;
             }
-            result[name] = new ModAssembly { Name = name, SourcePath = file, RelativePath = relative, Assembly = asm, IsPatcher = patchers };
+            result[name] = new ModAssembly { Name = name, SourcePath = file, RelativePath = relative, Assembly = asm, IsPatcher = patchers, IsLibrary = libraryPrefix != null };
         }
         return result.Values.ToList();
     }

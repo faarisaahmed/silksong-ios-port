@@ -52,6 +52,71 @@ static class Rewrites
         ReplaceBody(stackTraceFixes.Methods.First(m => m.Name == "Install"), il => il.Emit(OpCodes.Ret));
     }
 
+    // MonoDetour: hooks go to IOSPort.Mods.MonoDetours instead of MonoMod ILHooks.
+    public static void PatchMonoDetour(AssemblyDefinition monoDetour, ModuleDefinition runtime)
+    {
+        var module = monoDetour.MainModule;
+        var detours = runtime.GetType("IOSPort.Mods.MonoDetours");
+        MethodReference Runtime(string name) => module.ImportReference(detours.Methods.First(m => m.Name == name));
+
+        // Installs MonoMod fixes (more ILHooks).
+        ReplaceBody(module.GetType("MonoDetour.ModuleInitialization").Methods.First(m => m.Name == "InitializeModule"), il => il.Emit(OpCodes.Ret));
+
+        var hook = module.GetType("MonoDetour.MonoDetourHook");
+        foreach (var ctor in hook.Methods.Where(m => m.IsConstructor && !m.IsStatic))
+        {
+            var il = ctor.Body.GetILProcessor();
+            foreach (var ins in ctor.Body.Instructions.ToList())
+            {
+                if (ins.Operand is not MethodReference mr)
+                    continue;
+                if (mr.Name == "ConstructILHook")
+                {
+                    // Applier = null (its arguments are dropped)
+                    ins.OpCode = OpCodes.Pop;
+                    ins.Operand = null;
+                    var last = ins;
+                    for (int i = 1; i < mr.Parameters.Count; i++)
+                        il.InsertAfter(last, last = il.Create(OpCodes.Pop));
+                    il.InsertAfter(last, il.Create(OpCodes.Ldnull));
+                }
+                else if (mr.Name == "Apply" && mr.DeclaringType.Name == "ILHook")
+                {
+                    // Applier.Apply() -> MonoDetours.Apply(this)
+                    ins.OpCode = OpCodes.Pop;
+                    ins.Operand = null;
+                    var self = il.Create(OpCodes.Ldarg_0);
+                    il.InsertAfter(ins, self);
+                    il.InsertAfter(self, il.Create(OpCodes.Call, Runtime("Apply")));
+                }
+            }
+        }
+        void Forward(string method, string to) => ReplaceBody(hook.Methods.First(m => m.Name == method), il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, Runtime(to));
+            il.Emit(OpCodes.Ret);
+        });
+        Forward("Apply", "Apply");
+        Forward("Undo", "Undo");
+        Forward("Dispose", "Undo");
+        Forward("get_IsApplied", "IsApplied");
+        ReplaceBody(hook.Methods.First(m => m.Name == "get_IsValid"), il =>
+        {
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+        });
+
+        // Console output goes to LogOutput.log instead.
+        ReplaceBody(module.GetType("MonoDetour.Logging.MonoDetourLogger").Methods.First(m => m.Name == "DefaultLog"), il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, Runtime("Log"));
+            il.Emit(OpCodes.Ret);
+        });
+    }
+
     // Things that can't work on iOS, for the report.
     public static IEnumerable<string> Problems(ModuleDefinition mod)
     {
@@ -68,6 +133,7 @@ static class Rewrites
                     string? problem =
                         owner.StartsWith("System.Reflection.Emit.") ? "generates code at runtime (Reflection.Emit), which iOS blocks" :
                         owner.StartsWith("MonoMod.RuntimeDetour.") || owner.StartsWith("On.") || owner.StartsWith("IL.") ? "uses MonoMod hooks, which need runtime code patching" :
+                        owner == "MonoDetour.MonoDetourManager" && mr.Name == "ILHook" ? "uses MonoDetour ILHooks (IL rewriting), which will be skipped; its Prefix/Postfix hooks work" :
                         owner == "System.Reflection.Assembly" && mr.Name is "LoadFile" or "LoadFrom" ? "loads DLLs from disk at runtime" :
                         mr.Name == "ReversePatch" || owner == "HarmonyLib.ReversePatcher" ? "uses Harmony reverse patches" :
                         owner == "HarmonyLib.AccessTools" && mr.Name.Contains("FieldRefAccess") && ins.Previous?.OpCode != OpCodes.Ldstr ? "uses AccessTools.*FieldRefAccess with a computed field name, which generates code at runtime and won't work on iOS" :

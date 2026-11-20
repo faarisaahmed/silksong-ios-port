@@ -10,7 +10,7 @@ namespace IOSPort
 {
     // Mod loader builds (./build --mod-loader): HybridCLR adds an IL interpreter to IL2CPP so the game can load
     // mod DLLs from Documents/BepInEx/plugins at runtime. Only copied into the mod loader's own project, which has
-    // the HybridCLR package; its API is reached by reflection so this compiles without it too.
+    // the HybridCLR package (ModLoaderBridges.cs uses its API directly).
     public static class ModLoaderBuild
     {
         const string Settings = "HybridCLR.Settings.HybridCLRSettings, HybridCLR.Editor";
@@ -46,7 +46,8 @@ namespace IOSPort
 
             IOSBuild.BuildPlayerOnly();
 
-            bridges.GetMethod("GenerateMethodBridgeAndReversePInvokeWrapper", new[] { typeof(BuildTarget) }).Invoke(null, new object[] { target });
+            // HybridCLR's own bridge generation, plus common shapes mods may need (ModLoaderBridges.cs).
+            ModLoaderBridges.Generate(target);
             string xcode = Arg("-iosportOut");
             string project = Path.GetDirectoryName(Application.dataPath);
             string generated = Path.Combine(project, "Library/HybridCLR/LocalIl2CppData-OSXEditor/il2cpp/libil2cpp/hybridclr/generated");

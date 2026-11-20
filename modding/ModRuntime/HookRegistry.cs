@@ -16,6 +16,7 @@ namespace IOSPort.Mods
     // and a copy of the untouched body (Method__iosport_orig) to call as "the original".
     // 0Harmony's PatchFunctions.UpdateWrapper is rewritten to call Update() below, so mods keep using
     // the normal Harmony API (PatchAll, Patch, Unpatch) and their prefixes/postfixes run from here.
+    // MonoDetour hooks are added through AddDetour (see MonoDetours).
     public static class HookRegistry
     {
         // Mod loader builds hook every game method.
@@ -29,6 +30,8 @@ namespace IOSPort.Mods
         static readonly RuntimeTypeHandle[] cloneTypes = new RuntimeTypeHandle[MaxHooks];
         static readonly MethodInfo[] clones = new MethodInfo[MaxHooks];
         static readonly HookEntry[] entries = new HookEntry[MaxHooks];
+        static readonly object[] patchInfos = new object[MaxHooks];
+        static readonly Dictionary<int, List<DetourCall>> detours = new Dictionary<int, List<DetourCall>>();
         static readonly Dictionary<IntPtr, int> idsByHandle = new Dictionary<IntPtr, int>();
         static readonly HashSet<IntPtr> reportedMissing = new HashSet<IntPtr>();
         static readonly object locker = new object();
@@ -52,35 +55,72 @@ namespace IOSPort.Mods
         // Replacement for HarmonyLib.PatchFunctions.UpdateWrapper(original, patchInfo).
         public static MethodInfo Update(MethodBase original, object patchInfo)
         {
-            if (original == null)
+            if (original == null || !TryGetId(original, out int id))
                 return null;
-            int id;
+            patchInfos[id] = patchInfo;
+            Rebuild(id, original);
+            return null;
+        }
+
+        internal static bool AddDetour(MethodBase original, DetourCall call)
+        {
+            if (!TryGetId(original, out int id))
+                return false;
             lock (locker)
             {
-                if (!idsByHandle.TryGetValue(original.MethodHandle.Value, out id))
-                {
-                    if (reportedMissing.Add(original.MethodHandle.Value))
-                    {
-                        string name = Describe(original);
-                        MissingHooks.Add(name);
-                        Log.LogWarning("A mod patched " + name + ", which has no hook point in this build. That patch won't run. " + (UserMods.Enabled
-                            ? "(Constructors, generic methods and Unity engine functions can't be patched on iPhone.)"
-                            : "Run ./build again after copying BepInEx/iosport/missing-hooks.txt from the phone into the BepInEx folder."));
-                        ModLoader.WriteMissingHooks();
-                    }
-                    return null;
-                }
+                if (!detours.TryGetValue(id, out var list))
+                    detours[id] = list = new List<DetourCall>();
+                list.Add(call);
+                call.Id = id;
             }
+            Rebuild(id, original);
+            return true;
+        }
 
+        internal static void RemoveDetour(DetourCall call)
+        {
+            lock (locker)
+            {
+                if (!detours.TryGetValue(call.Id, out var list) || !list.Remove(call))
+                    return;
+            }
+            var original = entries[call.Id]?.Original;
+            if (original != null)
+                Rebuild(call.Id, original);
+        }
+
+        static bool TryGetId(MethodBase original, out int id)
+        {
+            lock (locker)
+            {
+                if (idsByHandle.TryGetValue(original.MethodHandle.Value, out id))
+                    return true;
+                if (reportedMissing.Add(original.MethodHandle.Value))
+                {
+                    string name = Describe(original);
+                    MissingHooks.Add(name);
+                    Log.LogWarning("A mod patched " + name + ", which has no hook point in this build. That patch won't run. " + (UserMods.Enabled
+                        ? "(Constructors, generic methods and Unity engine functions can't be patched on iPhone.)"
+                        : "Run ./build again after copying BepInEx/iosport/missing-hooks.txt from the phone into the BepInEx folder."));
+                    ModLoader.WriteMissingHooks();
+                }
+                return false;
+            }
+        }
+
+        static void Rebuild(int id, MethodBase original)
+        {
             if (clones[id] == null)
                 clones[id] = (MethodInfo)MethodBase.GetMethodFromHandle(cloneHandles[id], cloneTypes[id]);
-            var entry = HookEntry.Create(id, original, clones[id], patchInfo);
+            DetourCall[] hooks;
+            lock (locker)
+                hooks = detours.TryGetValue(id, out var list) ? list.ToArray() : new DetourCall[0];
+            var entry = HookEntry.Create(id, original, clones[id], patchInfos[id], hooks);
             lock (locker)
             {
                 entries[id] = entry;
                 Active[id] = entry != null;
             }
-            return null;
         }
 
         // Replacement for HarmonyLib.MethodInvoker.GetHandler, which generates IL. delegateType is FastInvokeHandler.
@@ -118,15 +158,16 @@ namespace IOSPort.Mods
 
     sealed class HookEntry
     {
-        MethodBase original;
+        public MethodBase Original;
         MethodInfo clone;
         Type returnType;
         PatchCall[] prefixes, postfixes, finalizers;
+        DetourCall[] detourPrefixes, detourPostfixes;
         bool usesState;
 
         static readonly Type[] noTypes = new Type[0];
 
-        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, object patchInfo)
+        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, object patchInfo, DetourCall[] detours)
         {
             var prefixes = Sorted(original, patchInfo, "prefixes");
             var postfixes = Sorted(original, patchInfo, "postfixes");
@@ -136,14 +177,16 @@ namespace IOSPort.Mods
                 foreach (var method in Sorted(original, patchInfo, kind))
                     HookRegistry.Log.LogWarning("Skipping " + kind.TrimEnd('s') + " " + method.DeclaringType + "." + method.Name + " on " + HookRegistry.Describe(original) + ": IL rewriting isn't possible on iOS.");
             }
-            if (prefixes.Count + postfixes.Count + finalizers.Count == 0)
+            if (prefixes.Count + postfixes.Count + finalizers.Count + detours.Length == 0)
                 return null;
 
             var returnType = original is MethodInfo mi ? mi.ReturnType : typeof(void);
             var entry = new HookEntry
             {
-                original = original,
+                Original = original,
                 clone = clone,
+                detourPrefixes = detours.Where(d => d.IsPrefix).ToArray(),
+                detourPostfixes = detours.Where(d => !d.IsPrefix).ToArray(),
                 returnType = returnType,
                 prefixes = prefixes.Select(m => new PatchCall(m, original, returnType)).ToArray(),
                 postfixes = postfixes.Select(m => new PatchCall(m, original, returnType)).ToArray(),
@@ -156,7 +199,7 @@ namespace IOSPort.Mods
         // Harmony sorts patches by priority/before/after; reuse its sorter when available.
         static List<MethodInfo> Sorted(MethodBase original, object patchInfo, string field)
         {
-            var patches = patchInfo.GetType().GetField(field)?.GetValue(patchInfo) as Array;
+            var patches = patchInfo?.GetType().GetField(field)?.GetValue(patchInfo) as Array;
             if (patches == null || patches.Length == 0)
                 return new List<MethodInfo>();
             try
@@ -183,11 +226,20 @@ namespace IOSPort.Mods
             {
                 Instance = instance,
                 Args = args,
-                Original = original,
+                Original = Original,
                 Result = returnType == typeof(void) || !returnType.IsValueType ? null : Activator.CreateInstance(returnType),
                 RunOriginal = true,
                 State = usesState ? new Dictionary<Type, object>() : null,
             };
+
+            foreach (var detour in detourPrefixes)
+            {
+                int flow = detour.Invoke(call);
+                if (flow == 2)
+                    return call.Result;
+                if (flow == 1)
+                    call.RunOriginal = false;
+            }
 
             foreach (var prefix in prefixes)
             {
@@ -217,6 +269,8 @@ namespace IOSPort.Mods
                     if (postfix.PassesThroughResult)
                         call.Result = ret;
                 }
+                foreach (var detour in detourPostfixes)
+                    detour.Invoke(call);
             }
 
             if (finalizers.Length > 0)

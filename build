@@ -99,7 +99,7 @@ $DOTNET build -c Release -o $TOOLS/runtime -p:UnityManaged=$UNITY_DIR/Unity.app/
 cp $HERE/modding/Unity/ModsBuild.cs $PROJECT/Assets/Editor/IOSPort/ModsBuild.cs
 PLAYER_METHOD=IOSPort.IOSBuild.BuildPlayerOnly
 if (( MODLOADER )); then
-  cp $HERE/modding/Unity/ModLoaderBuild.cs $PROJECT/Assets/Editor/IOSPort/ModLoaderBuild.cs
+  cp $HERE/modding/Unity/ModLoaderBuild.cs $HERE/modding/Unity/ModLoaderBridges.cs $PROJECT/Assets/Editor/IOSPort/
   PLAYER_METHOD=IOSPort.ModLoaderBuild.BuildPlayer
   python3 -I -c '
 import json, sys
@@ -117,10 +117,24 @@ if m["dependencies"].get("com.code-philosophy.hybridclr") != url:
   fi
 fi
 
+LIBRARIES=$WORK/libraries
+mkdir -p $LIBRARIES
+WANTED=()
+while read -r pkg version; do
+  [[ -z $pkg || $pkg == \#* ]] && continue
+  dir=$LIBRARIES/${pkg/\//-}-$version
+  WANTED+=(${dir:t})
+  [[ -d $dir ]] && continue
+  step "Downloading $pkg $version from Thunderstore"
+  curl -fsSL -o $dir.zip https://thunderstore.io/package/download/$pkg/$version/ || fail "couldn't download $pkg (needs internet once)"
+  mkdir -p $dir.tmp && unzip -qo $dir.zip -d $dir.tmp && mv $dir.tmp $dir && rm $dir.zip
+done < $HERE/modding/libraries.txt
+for d in $LIBRARIES/*(N/); do (( ${WANTED[(Ie)${d:t}]} )) || rm -rf $d; done
+
 step "Reading mods from $BEPINEX"
 $DOTNET $TOOLS/weaver/Weaver.dll prepare --bepinex $BEPINEX --project $PROJECT \
   --runtime $TOOLS/runtime/IOSPort.ModRuntime.dll --vendor $HERE/modding/vendor/core --weaver $TOOLS/weaver/Weaver.dll \
-  --mod-loader $MODLOADER 2>&1 | tee $LOG/prepare.log
+  --mod-loader $MODLOADER --libraries $LIBRARIES 2>&1 | tee $LOG/prepare.log
 (( ${pipestatus[1]} == 0 )) || fail "couldn't read the mods"
 
 # Game DLLs that ship precompiled (PlayMaker, TeamCherry.*, ...) are woven in place and restored afterwards.

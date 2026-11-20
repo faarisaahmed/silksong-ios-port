@@ -1,0 +1,9 @@
+# Libraries many Silksong mods are built on. They don't change the game by themselves. ./build downloads them
+# from Thunderstore (into work/libraries) and builds them in: always for --mod-loader, otherwise only when a mod
+# in the BepInEx folder needs one and the folder doesn't have it.
+# team/package version
+MonoDetour/MonoDetour 0.7.1801
+SFGrenade/WavLib 1.1.9
+silksong_modding/UnityHelper 1.2.0
+silksong_modding/FsmUtil 0.3.17
+silksong_modding/I18N 1.1.1

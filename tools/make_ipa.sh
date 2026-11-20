@@ -9,6 +9,7 @@ DERIVED=${2:A}
 OUT=${3:A}
 STAGE=$DERIVED-ipa
 
+set +e
 xcodebuild \
   -project "$XCODE_PROJ/Unity-iPhone.xcodeproj" \
   -scheme Unity-iPhone \
@@ -17,7 +18,10 @@ xcodebuild \
   -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-  build | grep -E "error:|\*\* BUILD" || true
+  build | grep -E "error:|\*\* BUILD"
+XCODE_STATUS=${pipestatus[1]}
+set -e
+(( XCODE_STATUS == 0 )) || { echo "Xcode build failed"; exit 1; }
 
 APP=$(find "$DERIVED/Build/Products" -maxdepth 2 -name "*.app" -type d | head -1)
 [[ -d "$APP" ]] || { echo "No .app produced"; exit 1; }

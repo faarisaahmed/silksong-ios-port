@@ -60,6 +60,8 @@ static class Patchers
         };
         foreach (var file in Directory.GetFiles(patchersDir, "*.dll", SearchOption.AllDirectories))
         {
+            if (Prepare.Replaced.Contains(Path.GetFileNameWithoutExtension(file), StringComparer.OrdinalIgnoreCase))
+                continue;
             Assembly asm;
             try { asm = Assembly.LoadFrom(file); }
             catch (Exception e) { Console.WriteLine($"  ! patcher {Path.GetFileName(file)} couldn't be loaded: {e.Message}"); continue; }

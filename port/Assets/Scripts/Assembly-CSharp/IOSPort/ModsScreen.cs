@@ -521,7 +521,9 @@ namespace IOSPort
                 return;
             }
             var plugins = mine.SelectMany(m => m.plugins).ToList();
-            e.Status = plugins.Count > 0 ? "Running: " + string.Join(", ", plugins) : "Loaded (a library for other mods)";
+            bool builtIn = mine.All(m => m.error != null);
+            e.Status = plugins.Count > 0 ? "Running: " + string.Join(", ", plugins)
+                : builtIn ? "Built into the app already, so this copy isn't needed" : "Loaded (a library for other mods)";
         }
 
         // What IOSPort.Mods.UserMods found at startup: file (relative to plugins), error, plugin names.
