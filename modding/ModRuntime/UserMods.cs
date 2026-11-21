@@ -27,6 +27,7 @@ namespace IOSPort.Mods
             public string File;         // relative to plugins
             public string Name;         // assembly name
             public string Error;        // why it didn't load
+            public List<string> Missing = new List<string>(); // referenced DLLs that aren't installed
             public readonly List<string> Plugins = new List<string>(); // "Name version" of its BepInEx plugins
             public Assembly Assembly;
         }
@@ -99,26 +100,22 @@ namespace IOSPort.Mods
                 }
             }
 
-            // Missing dependencies, repeated until nothing else drops out.
+            // DLLs a mod refers to that aren't here. Often they're optional (a BepInEx soft dependency that the mod only
+            // touches when that mod is installed), so the mod still loads, like on PC. Required mods are declared with
+            // [BepInDependency] and checked by the chainloader; ModLoader reports the rest if the mod then fails.
             var available = new HashSet<string>(loadedNames, StringComparer.OrdinalIgnoreCase);
             available.UnionWith(pending.Select(p => p.mod.Name));
             foreach (var name in AotNames(aotDir))
                 available.Add(name);
-            bool changed = true;
-            while (changed)
+            foreach (var p in pending)
             {
-                changed = false;
-                foreach (var p in pending.Where(p => p.mod.Error == null))
-                {
-                    var missing = p.definition.MainModule.AssemblyReferences.Select(r => r.Name)
-                        .Where(n => !available.Contains(n) && n != "netstandard" && n != "UnityEngine").ToList();
-                    if (missing.Count == 0)
-                        continue;
-                    p.mod.Error = "needs " + string.Join(", ", missing.ToArray()) + " (add that mod too)";
-                    available.Remove(p.mod.Name);
-                    changed = true;
-                }
+                p.mod.Missing = p.definition.MainModule.AssemblyReferences.Select(r => r.Name)
+                    .Where(n => !available.Contains(n) && n != "netstandard" && n != "UnityEngine").ToList();
+                if (p.mod.Missing.Count > 0)
+                    log.LogInfo(p.mod.File + " refers to " + string.Join(", ", p.mod.Missing.ToArray()) + ", which isn't installed (fine if it's optional)");
             }
+            if (pending.Count > 0)
+                LoadPlaceholders(pending.Select(p => p.definition.MainModule).ToList(), pending.SelectMany(p => p.mod.Missing).Distinct().ToList(), pending[0].path);
 
             foreach (var p in SortByReferences(pending.Where(p => p.mod.Error == null).ToList()))
             {
@@ -138,6 +135,90 @@ namespace IOSPort.Mods
             foreach (var mod in Mods.Where(m => m.Error != null))
                 log.Log(mod.Error.StartsWith("already") ? LogLevel.Info : LogLevel.Warning, mod.File + ": " + mod.Error);
             return result;
+        }
+
+        // Mono only fails when code actually uses a type from a DLL that isn't there, so mods refer to optional mods
+        // freely (Architect's SSMP multiplayer addon, FsmMaster's DebugMod support). HybridCLR checks the types a DLL
+        // mentions when it's loaded, so for each missing DLL this loads a stand-in with just those type names. The
+        // optional code still never runs: mods check BepInEx's plugin list, which the stand-in isn't on.
+        static void LoadPlaceholders(List<ModuleDefinition> modules, List<string> missing, string template)
+        {
+            foreach (string name in missing)
+            {
+                try
+                {
+                    int count = LoadPlaceholder(modules, name, template);
+                    log.LogInfo("Stand-in for " + name + " (" + count + " types), since a mod refers to it");
+                }
+                catch (Exception e)
+                {
+                    log.LogWarning("Couldn't make a stand-in for " + name + ": " + e.Message);
+                }
+            }
+        }
+
+        static int LoadPlaceholder(List<ModuleDefinition> modules, string name, string template)
+        {
+            var refs = modules.SelectMany(m => m.GetTypeReferences())
+                .Where(t => Outermost(t).Scope is AssemblyNameReference a && a.Name == name)
+                .ToList();
+            var interfaces = new HashSet<string>(modules.SelectMany(m => m.GetTypes()).SelectMany(t => t.Interfaces)
+                .Select(i => (i.InterfaceType is GenericInstanceType g ? g.ElementType : i.InterfaceType).FullName));
+            var version = modules.SelectMany(m => m.AssemblyReferences).First(r => r.Name == name).Version;
+            // An emptied copy of a mod DLL: Cecil's CreateAssembly asks the running .NET for its version, an icall
+            // IL2CPP doesn't have.
+            var assembly = AssemblyDefinition.ReadAssembly(new MemoryStream(File.ReadAllBytes(template)));
+            var module = assembly.MainModule;
+            foreach (var type in module.Types.Where(t => t.Name != "<Module>").ToList())
+                module.Types.Remove(type);
+            module.Resources.Clear();
+            module.CustomAttributes.Clear();
+            assembly.CustomAttributes.Clear();
+            foreach (var reference in module.AssemblyReferences.Where(r => r.Name != "mscorlib" && r.Name != "netstandard").ToList())
+                module.AssemblyReferences.Remove(reference);
+            assembly.EntryPoint = null;
+            assembly.Name.Name = name;
+            assembly.Name.Version = version;
+            assembly.Name.PublicKey = null;
+            assembly.Name.HasPublicKey = false;
+            module.Name = name + ".dll";
+            module.Mvid = Guid.NewGuid();
+            var valueType = new TypeReference("System", "ValueType", module, module.TypeSystem.CoreLibrary);
+            var types = new Dictionary<string, TypeDefinition>();
+
+            TypeDefinition Define(TypeReference r)
+            {
+                if (types.TryGetValue(r.FullName, out var existing))
+                    return existing;
+                bool isInterface = interfaces.Contains(r.FullName);
+                var attributes = isInterface ? Mono.Cecil.TypeAttributes.Interface | Mono.Cecil.TypeAttributes.Abstract : Mono.Cecil.TypeAttributes.Class;
+                attributes |= r.DeclaringType != null ? Mono.Cecil.TypeAttributes.NestedPublic : Mono.Cecil.TypeAttributes.Public;
+                var baseType = isInterface ? null : r.IsValueType ? valueType : module.TypeSystem.Object;
+                var def = new TypeDefinition(r.DeclaringType != null ? "" : r.Namespace, r.Name, attributes, baseType);
+                int arity = r.Name.Contains('`') && int.TryParse(r.Name.Substring(r.Name.LastIndexOf('`') + 1), out int n) ? n : 0;
+                for (int i = 0; i < arity; i++)
+                    def.GenericParameters.Add(new GenericParameter("T" + i, def));
+                types[r.FullName] = def;
+                if (r.DeclaringType != null)
+                    Define(r.DeclaringType).NestedTypes.Add(def);
+                else
+                    module.Types.Add(def);
+                return def;
+            }
+            foreach (var r in refs)
+                Define(r);
+
+            var stream = new MemoryStream();
+            assembly.Write(stream);
+            Assembly.Load(stream.ToArray());
+            return types.Count;
+        }
+
+        static TypeReference Outermost(TypeReference t)
+        {
+            while (t.DeclaringType != null)
+                t = t.DeclaringType;
+            return t;
         }
 
         // The rewritten DLL, from the cache when this exact file was rewritten before.

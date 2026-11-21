@@ -117,6 +117,54 @@ static class Rewrites
         });
     }
 
+    // MonoMod.RuntimeDetour: Hook goes to IOSPort.Mods.MonoModHooks instead of a native detour.
+    public static void PatchMonoModHook(AssemblyDefinition runtimeDetour, ModuleDefinition runtime)
+    {
+        var module = runtimeDetour.MainModule;
+        var hooks = runtime.GetType("IOSPort.Mods.MonoModHooks");
+        MethodReference Runtime(string name) => module.ImportReference(hooks.Methods.First(m => m.Name == name));
+        var hook = module.GetType("MonoMod.RuntimeDetour.Hook");
+        FieldReference Field(string name) => hook.Fields.First(f => f.Name == name);
+        var objectCtor = module.ImportReference(new MethodReference(".ctor", module.TypeSystem.Void, module.TypeSystem.Object) { HasThis = true });
+        var manualApply = module.GetType("MonoMod.RuntimeDetour.HookConfig").Fields.First(f => f.Name == "ManualApply");
+
+        // Every other constructor ends up in Hook(MethodBase from, MethodInfo to, object target, ref HookConfig config).
+        var main = hook.Methods.First(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 4
+            && m.Parameters[1].ParameterType.FullName == "System.Reflection.MethodInfo" && m.Parameters[3].ParameterType.IsByReference);
+        ReplaceBody(main, il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, objectCtor);
+            foreach (var (field, arg) in new[] { ("Method", 1), ("Target", 2), ("DelegateTarget", 3) })
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg, main.Parameters[arg - 1]);
+                il.Emit(OpCodes.Stfld, Field(field));
+            }
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg, main.Parameters[3]);
+            il.Emit(OpCodes.Ldfld, manualApply);
+            il.Emit(OpCodes.Call, Runtime("Create"));
+            il.Emit(OpCodes.Ret);
+        });
+        void Forward(string method, string to) => ReplaceBody(hook.Methods.First(m => m.Name == method && !m.HasParameters), il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, Runtime(to));
+            il.Emit(OpCodes.Ret);
+        });
+        Forward("Apply", "Apply");
+        Forward("Undo", "Undo");
+        Forward("Free", "Undo");
+        Forward("Dispose", "Undo");
+        Forward("get_IsApplied", "IsApplied");
+        ReplaceBody(hook.Methods.First(m => m.Name == "get_IsValid"), il =>
+        {
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+        });
+    }
+
     // Things that can't work on iOS, for the report.
     public static IEnumerable<string> Problems(ModuleDefinition mod)
     {
@@ -132,6 +180,7 @@ static class Rewrites
                     string owner = mr.DeclaringType.FullName;
                     string? problem =
                         owner.StartsWith("System.Reflection.Emit.") ? "generates code at runtime (Reflection.Emit), which iOS blocks" :
+                        owner.StartsWith("MonoMod.RuntimeDetour.Hook") && !owner.StartsWith("MonoMod.RuntimeDetour.HookGen") ? null : // MonoModHooks
                         owner.StartsWith("MonoMod.RuntimeDetour.") || owner.StartsWith("On.") || owner.StartsWith("IL.") ? "uses MonoMod hooks, which need runtime code patching" :
                         owner == "MonoDetour.MonoDetourManager" && mr.Name == "ILHook" ? "uses MonoDetour ILHooks (IL rewriting), which will be skipped; its Prefix/Postfix hooks work" :
                         owner == "System.Reflection.Assembly" && mr.Name is "LoadFile" or "LoadFrom" ? "loads DLLs from disk at runtime" :

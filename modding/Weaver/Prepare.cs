@@ -114,7 +114,8 @@ static class Prepare
             }
             foreach (var m in mods.Where(m => m.Excluded == null && !m.Bundled))
                 Need(m);
-            mods.RemoveAll(m => m.Bundled && !needed.Contains(m.Name));
+            var neededPackages = mods.Where(m => m.Bundled && needed.Contains(m.Name)).Select(Package).ToHashSet();
+            mods.RemoveAll(m => m.Bundled && !needed.Contains(m.Name) && !(m.IsPatcher && neededPackages.Contains(Package(m))));
         }
         var included = mods.Where(m => m.Excluded == null).ToList();
         var discovery = new Discovery(game);
@@ -219,6 +220,12 @@ static class Prepare
                 Rewrites.PatchHarmony(harmony, runtime.MainModule);
                 harmony.Write(target);
             }
+            else if (core == "MonoMod.RuntimeDetour")
+            {
+                using var runtimeDetour = AssemblyDefinition.ReadAssembly(src, new ReaderParameters { AssemblyResolver = game.Resolver });
+                Rewrites.PatchMonoModHook(runtimeDetour, runtime.MainModule);
+                runtimeDetour.Write(target);
+            }
             else if (core == "BepInEx")
             {
                 // KeyboardShortcut reads keys through Input too.
@@ -255,6 +262,10 @@ static class Prepare
             report.Info("skins", $"scaled {scaled} sprite image(s) to match the iPhone build's reduced-size sprite atlases");
         if (Directory.Exists(configDir))
             dataFiles += CopyData(configDir, Path.Combine(streamingOut, "config"), report);
+        // Built-in libraries' files (translations), where their DLL would be: BepInEx/core/<package>.
+        if (libraries != null)
+            foreach (var package in included.Where(m => m.Bundled).Select(Package).Distinct())
+                dataFiles += CopyData(Path.Combine(libraries, package), Path.Combine(streamingOut, "core", package), report);
         File.WriteAllLines(Path.Combine(streamingOut, "iosport", "plugins.txt"),
             included.Where(m => !m.IsPatcher).Select(m => m.Name + "|" + m.RelativePath));
         File.WriteAllText(Path.Combine(streamingOut, "iosport", "build-stamp.txt"), DateTime.UtcNow.ToString("o"));
@@ -274,7 +285,10 @@ static class Prepare
             : "Mods in this app were built in by the ./build tool. Configs in BepInEx/config can be edited here;\n" +
               "plugin files are refreshed from the app on each new build. Log: BepInEx/LogOutput.log\n");
 
-        Patchers.Init(patchersDir, pluginsDir, Path.Combine(stateOut, "patcher-work"), Path.Combine(project, "Assets", "Plugins"));
+        var patcherDirs = new[] { patchersDir }.Concat(included.Where(m => m.IsPatcher && m.Bundled).Select(m => Path.GetDirectoryName(m.SourcePath)!)).Distinct().ToList();
+        var libraryPluginDirs = libraries == null ? new List<string>() : included.Where(m => m.Bundled && !m.IsPatcher)
+            .Select(m => Path.Combine(libraries, Package(m))).Distinct().ToList();
+        Patchers.Init(patcherDirs, pluginsDir, libraryPluginDirs, Path.Combine(stateOut, "patcher-work"), Path.Combine(project, "Assets", "Plugins"));
         var toWeave = entries.Where(e => e.Kind == HookWeaver.Kind.Body).Select(e => e.Assembly)
             .Concat(callingAssemblies)
             .Concat(game.Weavable.Keys.Where(n => Patchers.Targets(n + ".dll")))
@@ -288,6 +302,8 @@ static class Prepare
             Runtime = runtimePath,
             Vendor = vendor,
             Bepinex = bepinex,
+            PatcherDirs = patcherDirs,
+            LibraryPluginDirs = libraryPluginDirs,
             Assemblies = toWeave,
             Precompiled = toWeave.Where(n => File.Exists(Path.Combine(pluginsFolder, n + ".dll"))).ToList(),
         }, new JsonSerializerOptions { WriteIndented = true }));
@@ -311,6 +327,9 @@ static class Prepare
         return 0;
     }
 
+    // The downloaded package a bundled library came from ("../core/<package>/...").
+    static string Package(ModAssembly m) => m.RelativePath.Split('/')[2];
+
     static List<ModAssembly> Collect(string dir, bool patchers, Report report, IAssemblyResolver resolver, string? libraryPrefix = null)
     {
         var result = new Dictionary<string, ModAssembly>(StringComparer.OrdinalIgnoreCase);
@@ -319,6 +338,8 @@ static class Prepare
         foreach (var file in Directory.GetFiles(dir, "*.dll", SearchOption.AllDirectories).OrderBy(f => f))
         {
             string relative = libraryPrefix + Path.GetRelativePath(dir, file);
+            // A library package can bring a preloader patcher (SilksongPrepatcher does).
+            bool isPatcher = patchers || libraryPrefix != null && relative.Split('/', '\\').Contains("patchers", StringComparer.OrdinalIgnoreCase);
             AssemblyDefinition asm;
             try
             {
@@ -342,7 +363,7 @@ static class Prepare
                 if (existing.Assembly.Name.Version >= asm.Name.Version)
                     continue;
             }
-            result[name] = new ModAssembly { Name = name, SourcePath = file, RelativePath = relative, Assembly = asm, IsPatcher = patchers, IsLibrary = libraryPrefix != null };
+            result[name] = new ModAssembly { Name = name, SourcePath = file, RelativePath = relative, Assembly = asm, IsPatcher = isPatcher, IsLibrary = libraryPrefix != null };
         }
         return result.Values.ToList();
     }
@@ -454,6 +475,8 @@ sealed class WeaverConfig
     public string Runtime { get; set; } = "";
     public string Vendor { get; set; } = "";
     public string Bepinex { get; set; } = "";
+    public List<string> PatcherDirs { get; set; } = new();
+    public List<string> LibraryPluginDirs { get; set; } = new();
     public List<string> Assemblies { get; set; } = new();
     public List<string> Precompiled { get; set; } = new();
 }

@@ -26,11 +26,11 @@ static class Patchers
     static List<Patcher>? loaded;
     static bool initialized;
 
-    public static void Init(string patchersDir, string pluginsDir, string workDir, string managedDir)
+    public static void Init(List<string> patcherDirs, string pluginsDir, List<string> libraryPluginDirs, string workDir, string managedDir)
     {
         SetPath("BepInExRootPath", workDir);
-        SetPath("PluginPath", pluginsDir);
-        SetPath("PatcherPluginPath", patchersDir);
+        SetPath("PluginPath", PluginFolder(pluginsDir, libraryPluginDirs, workDir));
+        SetPath("PatcherPluginPath", patcherDirs[0]);
         SetPath("CachePath", Path.Combine(workDir, "cache"));
         SetPath("ConfigPath", Path.Combine(workDir, "config"));
         SetPath("BepInExConfigPath", Path.Combine(workDir, "config", "BepInEx.cfg"));
@@ -44,8 +44,7 @@ static class Patchers
         Logger.Listeners.Add(new ConsoleListener());
 
         loaded = new List<Patcher>();
-        if (!Directory.Exists(patchersDir))
-            return;
+        patcherDirs = patcherDirs.Where(Directory.Exists).ToList();
 
         // Patchers are built against whatever Mono.Cecil/MonoMod version they liked; BepInEx's Mono runtime
         // doesn't care about versions, so hand them the copies already loaded (or one from their folder).
@@ -55,10 +54,10 @@ static class Patchers
             if (match != null)
                 return match;
             var file = new[] { Path.Combine(AppContext.BaseDirectory, name.Name + ".dll") }.Where(File.Exists)
-                .Concat(Directory.GetFiles(patchersDir, name.Name + ".dll", SearchOption.AllDirectories)).FirstOrDefault();
+                .Concat(patcherDirs.SelectMany(d => Directory.GetFiles(d, name.Name + ".dll", SearchOption.AllDirectories))).FirstOrDefault();
             return file != null ? context.LoadFromAssemblyPath(file) : null;
         };
-        foreach (var file in Directory.GetFiles(patchersDir, "*.dll", SearchOption.AllDirectories))
+        foreach (var file in patcherDirs.SelectMany(d => Directory.GetFiles(d, "*.dll", SearchOption.AllDirectories)))
         {
             if (Prepare.Replaced.Contains(Path.GetFileNameWithoutExtension(file), StringComparer.OrdinalIgnoreCase))
                 continue;
@@ -117,6 +116,29 @@ static class Patchers
             try { patcher.Finish?.Invoke(null, null); }
             catch (Exception e) { Console.WriteLine($"  ! {patcher.Name}.Finish failed: {(e.InnerException ?? e).Message}"); }
         }
+    }
+
+    // Patchers look for their companion plugin in BepInEx/plugins (SilksongPrepatcher finds PrepatcherPlugin.dll
+    // there). Built-in libraries aren't in the player's plugins folder, so they get a folder with both.
+    static string PluginFolder(string pluginsDir, List<string> libraryPluginDirs, string workDir)
+    {
+        if (libraryPluginDirs.Count == 0)
+            return pluginsDir;
+        string folder = Path.Combine(workDir, "plugins");
+        if (Directory.Exists(folder))
+            Directory.Delete(folder, true);
+        foreach (var (dir, into) in new[] { (pluginsDir, folder) }.Concat(libraryPluginDirs.Select(d => (d, Path.Combine(folder, Path.GetFileName(d))))))
+        {
+            if (!Directory.Exists(dir))
+                continue;
+            foreach (var file in Directory.GetFiles(dir, "*.dll", SearchOption.AllDirectories))
+            {
+                string target = Path.Combine(into, Path.GetRelativePath(dir, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target, true);
+            }
+        }
+        return folder;
     }
 
     static void SetPath(string property, string value) =>

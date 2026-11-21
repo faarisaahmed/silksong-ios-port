@@ -172,7 +172,14 @@ namespace IOSPort.Mods
 
                 Type[] types;
                 try { types = assembly.GetTypes(); }
-                catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray(); }
+                catch (ReflectionTypeLoadException e)
+                {
+                    types = e.Types.Where(t => t != null).ToArray();
+                    // A plugin class built on a mod that isn't installed can't load at all.
+                    var mod = UserMods.Mods.Find(m => m.Assembly == assembly);
+                    if (mod != null && mod.Missing.Count > 0 && !types.Any(t => !t.IsAbstract && typeof(BaseUnityPlugin).IsAssignableFrom(t)))
+                        mod.Error = "needs " + string.Join(", ", mod.Missing.ToArray()) + " (add that mod too)";
+                }
 
                 foreach (var type in types)
                 {
@@ -245,7 +252,9 @@ namespace IOSPort.Mods
                     Chainloader.PluginInfos.Remove(info.Metadata.GUID);
                     failed.Add(info.Metadata.GUID);
                     log.LogError("Error loading [" + info + "] : " + e);
-                    UserModError(pluginTypes[info], "crashed while starting: " + (e.InnerException ?? e).Message);
+                    var mod = UserMods.Mods.Find(m => m.Assembly == pluginTypes[info].Assembly);
+                    string hint = mod != null && mod.Missing.Count > 0 ? " (it may need " + string.Join(", ", mod.Missing.ToArray()) + ")" : "";
+                    UserModError(pluginTypes[info], "crashed while starting: " + (e.InnerException ?? e).Message + hint);
                 }
             }
             log.LogMessage("Chainloader startup complete (" + loaded.Count + " loaded, " + failed.Count + " failed)");

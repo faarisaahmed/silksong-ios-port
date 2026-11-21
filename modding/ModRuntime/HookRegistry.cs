@@ -16,7 +16,7 @@ namespace IOSPort.Mods
     // and a copy of the untouched body (Method__iosport_orig) to call as "the original".
     // 0Harmony's PatchFunctions.UpdateWrapper is rewritten to call Update() below, so mods keep using
     // the normal Harmony API (PatchAll, Patch, Unpatch) and their prefixes/postfixes run from here.
-    // MonoDetour hooks are added through AddDetour (see MonoDetours).
+    // MonoDetour hooks are added through AddDetour (see MonoDetours), MonoMod Hooks through AddAround (MonoModHooks).
     public static class HookRegistry
     {
         // Mod loader builds hook every game method.
@@ -32,6 +32,7 @@ namespace IOSPort.Mods
         static readonly HookEntry[] entries = new HookEntry[MaxHooks];
         static readonly object[] patchInfos = new object[MaxHooks];
         static readonly Dictionary<int, List<DetourCall>> detours = new Dictionary<int, List<DetourCall>>();
+        static readonly Dictionary<int, List<AroundCall>> arounds = new Dictionary<int, List<AroundCall>>();
         static readonly Dictionary<IntPtr, int> idsByHandle = new Dictionary<IntPtr, int>();
         static readonly HashSet<IntPtr> reportedMissing = new HashSet<IntPtr>();
         static readonly object locker = new object();
@@ -89,6 +90,33 @@ namespace IOSPort.Mods
                 Rebuild(call.Id, original);
         }
 
+        internal static bool AddAround(MethodBase original, AroundCall call)
+        {
+            if (!TryGetId(original, out int id))
+                return false;
+            lock (locker)
+            {
+                if (!arounds.TryGetValue(id, out var list))
+                    arounds[id] = list = new List<AroundCall>();
+                list.Add(call);
+                call.Id = id;
+            }
+            Rebuild(id, original);
+            return true;
+        }
+
+        internal static void RemoveAround(AroundCall call)
+        {
+            lock (locker)
+            {
+                if (!arounds.TryGetValue(call.Id, out var list) || !list.Remove(call))
+                    return;
+            }
+            var original = entries[call.Id]?.Original;
+            if (original != null)
+                Rebuild(call.Id, original);
+        }
+
         static bool TryGetId(MethodBase original, out int id)
         {
             lock (locker)
@@ -113,9 +141,13 @@ namespace IOSPort.Mods
             if (clones[id] == null)
                 clones[id] = (MethodInfo)MethodBase.GetMethodFromHandle(cloneHandles[id], cloneTypes[id]);
             DetourCall[] hooks;
+            AroundCall[] around;
             lock (locker)
+            {
                 hooks = detours.TryGetValue(id, out var list) ? list.ToArray() : new DetourCall[0];
-            var entry = HookEntry.Create(id, original, clones[id], patchInfos[id], hooks);
+                around = arounds.TryGetValue(id, out var aroundList) ? aroundList.ToArray() : new AroundCall[0];
+            }
+            var entry = HookEntry.Create(id, original, clones[id], patchInfos[id], hooks, around);
             lock (locker)
             {
                 entries[id] = entry;
@@ -163,11 +195,12 @@ namespace IOSPort.Mods
         Type returnType;
         PatchCall[] prefixes, postfixes, finalizers;
         DetourCall[] detourPrefixes, detourPostfixes;
+        AroundCall[] arounds; // the last one added runs outermost, as with MonoMod
         bool usesState;
 
         static readonly Type[] noTypes = new Type[0];
 
-        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, object patchInfo, DetourCall[] detours)
+        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, object patchInfo, DetourCall[] detours, AroundCall[] arounds)
         {
             var prefixes = Sorted(original, patchInfo, "prefixes");
             var postfixes = Sorted(original, patchInfo, "postfixes");
@@ -177,7 +210,7 @@ namespace IOSPort.Mods
                 foreach (var method in Sorted(original, patchInfo, kind))
                     HookRegistry.Log.LogWarning("Skipping " + kind.TrimEnd('s') + " " + method.DeclaringType + "." + method.Name + " on " + HookRegistry.Describe(original) + ": IL rewriting isn't possible on iOS.");
             }
-            if (prefixes.Count + postfixes.Count + finalizers.Count + detours.Length == 0)
+            if (prefixes.Count + postfixes.Count + finalizers.Count + detours.Length + arounds.Length == 0)
                 return null;
 
             var returnType = original is MethodInfo mi ? mi.ReturnType : typeof(void);
@@ -187,6 +220,7 @@ namespace IOSPort.Mods
                 clone = clone,
                 detourPrefixes = detours.Where(d => d.IsPrefix).ToArray(),
                 detourPostfixes = detours.Where(d => !d.IsPrefix).ToArray(),
+                arounds = arounds,
                 returnType = returnType,
                 prefixes = prefixes.Select(m => new PatchCall(m, original, returnType)).ToArray(),
                 postfixes = postfixes.Select(m => new PatchCall(m, original, returnType)).ToArray(),
@@ -218,6 +252,24 @@ namespace IOSPort.Mods
                     .Select(x => (MethodInfo)x.p.GetType().GetProperty("PatchMethod").GetValue(x.p, null))
                     .ToList();
             }
+        }
+
+        // MonoMod Hooks, each one's orig running the next one in, then the original.
+        object RunAround(int index, object instance, object[] args)
+        {
+            if (index < 0)
+            {
+                try
+                {
+                    return clone.Invoke(instance, args);
+                }
+                catch (TargetInvocationException e) when (e.InnerException != null)
+                {
+                    ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+                    throw;
+                }
+            }
+            return arounds[index].Invoke(instance, args, (self, inner) => RunAround(index - 1, self, inner));
         }
 
         public object Run(object instance, object[] args)
@@ -253,11 +305,15 @@ namespace IOSPort.Mods
             {
                 try
                 {
-                    call.Result = clone.Invoke(instance, args);
+                    call.Result = arounds.Length > 0 ? RunAround(arounds.Length - 1, instance, args) : clone.Invoke(instance, args);
                 }
                 catch (TargetInvocationException e) when (e.InnerException != null)
                 {
                     exception = e.InnerException;
+                }
+                catch (Exception e) when (arounds.Length > 0)
+                {
+                    exception = e;
                 }
             }
 

@@ -72,7 +72,8 @@ static class Program
         string name = assembly.Name.Name;
         string fileName = name + ".dll";
 
-        Patchers.Init(Path.Combine(config.Bepinex, "patchers"), Path.Combine(config.Bepinex, "plugins"), Path.Combine(state, "patcher-work"), Path.Combine(project, "Assets", "Plugins"));
+        var patcherDirs = config.PatcherDirs.Count > 0 ? config.PatcherDirs : new List<string> { Path.Combine(config.Bepinex, "patchers") };
+        Patchers.Init(patcherDirs, Path.Combine(config.Bepinex, "plugins"), config.LibraryPluginDirs, Path.Combine(state, "patcher-work"), Path.Combine(project, "Assets", "Plugins"));
         if (Patchers.Targets(fileName))
         {
             Patchers.Apply(assembly, fileName);

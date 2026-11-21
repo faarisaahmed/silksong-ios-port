@@ -7,3 +7,6 @@ SFGrenade/WavLib 1.1.9
 silksong_modding/UnityHelper 1.2.0
 silksong_modding/FsmUtil 0.3.17
 silksong_modding/I18N 1.1.1
+silksong_modding/SilksongPrepatcher 1.4.0
+silksong_modding/AssetHelper 1.3.2
+silksong_modding/DataManager 1.2.2
