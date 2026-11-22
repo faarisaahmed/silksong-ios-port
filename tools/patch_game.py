@@ -156,6 +156,13 @@ patch("PlatformVibrationHelper.cs", [
      "\tpublic void Destroy()\n\t{\n\t\tIOSPort.Rumble.Set(0f, 0f); // iOS port\n"),
 ])
 
+# Saves written by early mod loader builds have vectors in a shape the game's reader chokes on (IOSPort.SaveVectorFix).
+patch("SaveDataUtility.cs", [
+    ("\tpublic static T DeserializeSaveData<T>(string json) where T : new()\n\t{\n\t\tCreateJsonObjects();\n",
+     "\tpublic static T DeserializeSaveData<T>(string json) where T : new()\n\t{\n\t\tCreateJsonObjects();\n"
+     "\t\tjson = IOSPort.SaveVectorFix.Apply(json); // iOS port\n"),
+])
+
 # The touch controls are a virtual controller, so the controller menu would always show one as connected.
 patch("ControllerDetect.cs", [
     ("\t\tif (ih.gamepadState == GamepadState.DETACHED)\n",
