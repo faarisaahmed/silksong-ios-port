@@ -59,7 +59,11 @@ namespace IOSPort.Mods
             }
         }
 
-        // Replacement for Assembly.Location in mod code (always "" on iOS): points into Documents/BepInEx/plugins.
+        // Replacement for Assembly.Location in mod code (always "" on iOS): a mod's own file in Documents/BepInEx/plugins,
+        // or for the game's and Unity's assemblies the Managed folder they're in on PC. Those must not look like they're
+        // inside BepInEx: SilksongPrepatcher leaves "modded" assemblies out of PlayMaker's type search, and with every
+        // assembly in plugins, cutscene actions that switch Unity components on and off found no types and failed (the
+        // first silk heart's absorb looping, the Silkspear effect staying on screen).
         public static string AssemblyLocation(Assembly assembly)
         {
             if (assembly == null)
@@ -67,7 +71,7 @@ namespace IOSPort.Mods
             string name = assembly.GetName().Name;
             if (assemblyLocations.TryGetValue(name, out string path))
                 return path;
-            return Path.Combine(Paths.PluginPath ?? "", name + ".dll");
+            return Path.Combine(Paths.ManagedPath ?? "", name + ".dll");
         }
 
         static void SetPaths(string root)
