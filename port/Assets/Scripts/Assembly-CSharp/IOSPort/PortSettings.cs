@@ -11,7 +11,7 @@ namespace IOSPort
         public enum TouchMode { Auto, Always, OffWithController }
         public enum MoveStyle { Joystick, DPad, ArrowKeys }
 
-        const string TouchKey = "IOSPort.TouchMode", MoveKey = "IOSPort.MoveStyle", WideKey = "IOSPort.FullWidth";
+        const string TouchKey = "IOSPort.TouchMode", MoveKey = "IOSPort.MoveStyle", WideKey = "IOSPort.FullWidth", UnlockKey = "IOSPort.ButtonsAsUnlocked";
 
         public static TouchMode Touch { get; private set; } = (TouchMode)Mathf.Clamp(PlayerPrefs.GetInt(TouchKey, 0), 0, 2);
         public static MoveStyle Move { get; private set; } = (MoveStyle)Mathf.Clamp(PlayerPrefs.GetInt(MoveKey, 0), 0, 2);
@@ -19,6 +19,16 @@ namespace IOSPort
         // where a 16:9 view meets a room's edge, so some rooms show past their edges, as on an ultrawide PC monitor;
         // 16:9 draws exactly what a normal PC monitor shows, with black bars at the sides.
         public static bool FullWidth { get; private set; } = PlayerPrefs.GetInt(WideKey, 1) != 0;
+        // Ability buttons (Dash, Harpoon...) show only once the save being played has that ability. Off by default.
+        public static bool ButtonsAsUnlocked { get; private set; } = PlayerPrefs.GetInt(UnlockKey, 0) != 0;
+        public static string UnlockLabel => "ABILITY BUTTONS: " + (ButtonsAsUnlocked ? "APPEAR AS YOU UNLOCK THEM" : "ALL SHOWN");
+
+        public static void ToggleButtonsAsUnlocked()
+        {
+            ButtonsAsUnlocked = !ButtonsAsUnlocked;
+            PlayerPrefs.SetInt(UnlockKey, ButtonsAsUnlocked ? 1 : 0);
+            PlayerPrefs.Save();
+        }
 
         public static string TouchLabel => "TOUCH CONTROLS: " + (Touch == TouchMode.Auto ? "AUTO (HIDE WHILE USING CONTROLLER)" : Touch == TouchMode.Always ? "ALWAYS ON" : "OFF WITH CONTROLLER CONNECTED");
         public static string ScreenLabel => "SCREEN: " + (FullWidth ? "FULL WIDTH" : "16:9 (LIKE PC)");

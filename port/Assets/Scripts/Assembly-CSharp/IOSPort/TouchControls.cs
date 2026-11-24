@@ -73,6 +73,11 @@ namespace IOSPort
             public float PressedAt = -1f;
             // A tap that ends before ChordWindow still presses, for this long after the finger lifts.
             public float TapUntil = -1f;
+            // ABILITY BUTTONS: hidden until the save has this ability (LockedRole: the action that was checked).
+            // A button that appears while playing pulses until PulseUntil.
+            public bool Locked;
+            public string LockedRole;
+            public float PulseUntil = -1f;
         }
 
         const string PrefsKey = "IOSPort.TouchLayout2";
@@ -164,6 +169,10 @@ namespace IOSPort
         static readonly Color TextColor = new Color(0.96f, 0.94f, 0.9f, 1f);
         bool controllerInUse;
         string lastState;
+        // ABILITY BUTTONS (see UpdateUnlocks).
+        const float UnlockPulseSeconds = 4f;
+        float nextUnlockCheck, playingSince = -1f;
+        bool unlockSettingWas;
 
         // Movement control (the "stick" layout item): joystick ring + knob, D-pad, or arrow keys. `ring` is the
         // container for all three; directions are indexed right, up, left, down.
@@ -623,12 +632,15 @@ namespace IOSPort
             bool showGame = inGame && wanted;
             bool showTitle = onTitle && wanted;   // movement control only
             bool full = remapping || showGame;
+            UpdateUnlocks(inGame);
+            bool inventoryOpen = inGame && PlayerData.instance != null && PlayerData.instance.isInventoryOpen;
 
             // Remap mode shows the opacity too, so FADE - / + can be seen working (its panels ignore it).
             group.alpha = full || showTitle ? layout.opacity : 0f;
-            // FN is on the title screens too: mods can have menus there.
+            // FN is on the title screens too: mods can have menus there. Remap mode shows locked buttons too (dimmed),
+            // and the inventory the ones it uses to turn pages.
             foreach (var c in buttons)
-                c.Rect.gameObject.SetActive(full || showTitle && IsFn(c));
+                c.Rect.gameObject.SetActive(full && (remapping || !c.Locked || inventoryOpen && TurnsPages(c)) || showTitle && IsFn(c));
             UpdateFKeys((showGame || showTitle) && !remapping && !settingsOpen);
             // The settings gear is always there on the title screens and in the pause menu.
             gear.gameObject.SetActive((onTitle || paused) && !remapping && !settingsOpen);
@@ -683,6 +695,74 @@ namespace IOSPort
             }
             else
                 ReleaseMovement();
+        }
+
+        // ABILITY BUTTONS (PortSettings.ButtonsAsUnlocked): whether the save being played has the ability a button
+        // uses. Jump, Attack, Bind, Taunt and the menu buttons are there from the start.
+        static bool Unlocked(string role)
+        {
+            var pd = PlayerData.instance;
+            if (pd == null)
+                return true;
+            switch (role)
+            {
+                case "dash": return pd.hasDash;
+                case "harpoon": return pd.hasHarpoonDash;
+                case "needolin": return pd.hasNeedolin;
+                case "skill": return HasSkillOrTool();
+                default: return true;
+            }
+        }
+
+        // Silk Skill throws whatever silk skill or tool the crest has equipped for the direction held, so the
+        // button is there while any direction has one (the same lookup HeroController uses when it's pressed).
+        static bool HasSkillOrTool()
+        {
+            try
+            {
+                return ToolItemManager.GetBoundAttackTool(AttackToolBinding.Neutral, ToolEquippedReadSource.Active) != null
+                    || ToolItemManager.GetBoundAttackTool(AttackToolBinding.Up, ToolEquippedReadSource.Active) != null
+                    || ToolItemManager.GetBoundAttackTool(AttackToolBinding.Down, ToolEquippedReadSource.Active) != null;
+            }
+            catch (Exception)
+            {
+                return true; // the tool manager isn't up yet
+            }
+        }
+
+        // In the inventory, Harpoon and Silk Skill turn the pages (see UpdatePlaying), so they show there even before
+        // their abilities are unlocked.
+        static bool TurnsPages(Control c) => c.Role.Id == "harpoon" || c.Role.Id == "skill";
+
+        // Reads the save twice a second while in game. A button whose ability is picked up while playing pulses for a
+        // few seconds, so it's clear where it appeared; nothing pulses when a save is loaded, the setting is turned
+        // on or a button's action is changed.
+        void UpdateUnlocks(bool inGame)
+        {
+            if (!inGame)
+            {
+                playingSince = -1f;
+                return;
+            }
+            if (playingSince < 0f)
+            {
+                playingSince = Time.unscaledTime;
+                nextUnlockCheck = 0f;
+            }
+            if (Time.unscaledTime < nextUnlockCheck)
+                return;
+            nextUnlockCheck = Time.unscaledTime + 0.5f;
+            bool on = PortSettings.ButtonsAsUnlocked;
+            bool pulse = on && unlockSettingWas && Time.unscaledTime - playingSince > 2f;
+            unlockSettingWas = on;
+            foreach (var c in buttons)
+            {
+                bool locked = on && !IsFn(c) && !Unlocked(c.Role.Id);
+                if (pulse && c.Locked && !locked && c.LockedRole == c.Role.Id)
+                    c.PulseUntil = Time.unscaledTime + UnlockPulseSeconds;
+                c.Locked = locked;
+                c.LockedRole = c.Role.Id;
+            }
         }
 
         // In game (playing, paused, inventory, cutscenes); not on the title/menu screens.
@@ -790,7 +870,7 @@ namespace IOSPort
                 bool pressed = false;
                 foreach (var t in touches)
                 {
-                    if (t.Key != stickFinger && !fkeyFingers.Contains(t.Key) && Contains(c, t.Value, 1.1f))
+                    if (c.Rect.gameObject.activeSelf && t.Key != stickFinger && !fkeyFingers.Contains(t.Key) && Contains(c, t.Value, 1.1f))
                     {
                         pressed = true;
                         onButton.Add(t.Key);
@@ -1008,8 +1088,14 @@ namespace IOSPort
         void Style(Control c)
         {
             bool lit = c.Pressed && (c.Forwarded || remapping);
-            c.Image.color = c.Glyph.color = c.Label.color = remapping && c == selected ? new Color(1f, 0.82f, 0.4f, 1f) : new Color(1f, 1f, 1f, lit ? 1f : 0.8f);
-            c.Rect.localScale = Vector3.one * (c.Pressed && !remapping ? 0.92f : 1f);
+            // Remap mode shows buttons still hidden by ABILITY BUTTONS faintly; one that just appeared pulses.
+            bool pulsing = !remapping && Time.unscaledTime < c.PulseUntil;
+            float alpha = lit || pulsing ? 1f : remapping && c.Locked ? 0.3f : 0.8f;
+            c.Image.color = c.Glyph.color = c.Label.color = remapping && c == selected ? new Color(1f, 0.82f, 0.4f, 1f) : new Color(1f, 1f, 1f, alpha);
+            float scale = c.Pressed && !remapping ? 0.92f : 1f;
+            if (pulsing && !c.Pressed)
+                scale = 1f + 0.15f * Mathf.Abs(Mathf.Sin((c.PulseUntil - Time.unscaledTime) * Mathf.PI * 1.5f));
+            c.Rect.localScale = Vector3.one * scale;
         }
 
         static InputControlType BoundControl(PlayerAction action)
@@ -1243,7 +1329,9 @@ namespace IOSPort
             string what = selectedStick ? "Movement control" : selected != null ? selected.Role.Name : null;
             remapHint.text = what == null
                 ? "REMAP: drag a control or a HUD box to move it, tap one to change or delete it. MENU + INV or DONE to finish."
-                : what + " selected: SIZE - / + to resize." + (selectedStick ? " Tap it to MOVE BACK." : " Tap it for its action, shape, MOVE BACK or DELETE.");
+                    + (buttons.Exists(b => b.Locked) ? " Faint buttons show up once you unlock their ability." : "")
+                : what + " selected: SIZE - / + to resize." + (selectedStick ? " Tap it to MOVE BACK." : " Tap it for its action, shape, MOVE BACK or DELETE.")
+                    + (selected != null && selected.Locked ? " It shows up once you unlock " + selected.Role.Name + "." : "");
         }
 
         static string HudName(int blocks)
@@ -1754,6 +1842,7 @@ namespace IOSPort
             {
                 (() => PortSettings.TouchLabel, PortSettings.CycleTouch),
                 (() => PortSettings.MoveLabel, () => { PortSettings.CycleMove(); ApplyMoveStyle(); }),
+                (() => PortSettings.UnlockLabel, () => { PortSettings.ToggleButtonsAsUnlocked(); nextUnlockCheck = 0f; }),
                 (() => PortSettings.ScreenLabel, PortSettings.ToggleFullWidth),
                 (() => PerformanceSettings.ScaleLabel, PerformanceSettings.CycleScale),
                 (() => PerformanceSettings.EffectsLabel, PerformanceSettings.ToggleEffects),
