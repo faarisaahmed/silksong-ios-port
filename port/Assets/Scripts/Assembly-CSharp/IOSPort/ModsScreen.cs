@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using GlobalEnums;
 using UnityEngine;
+using UnityEngine.Networking;
 using UnityEngine.UI;
 
 namespace IOSPort
@@ -16,6 +17,7 @@ namespace IOSPort
     // each one when the game started (from IOSPort.Mods.UserMods, in the mod runtime), turns them off and on (moves
     // them to BepInEx/disabled and back), deletes them, and adds new ones from the Files picker: DLLs, or zips as
     // downloaded from Thunderstore or Nexus. Mods load when the game starts, so changes need a restart.
+    // GET MULTIPLAYER downloads the latest SSMP release from GitHub and installs it like a picked zip.
     public class ModsScreen : MonoBehaviour
     {
         const string ObjectName = "IOSPort Mods Screen";
@@ -24,6 +26,8 @@ namespace IOSPort
         static readonly Color TextColor = new Color(0.96f, 0.94f, 0.9f, 1f);
         static readonly Color ProblemColor = new Color(1f, 0.6f, 0.5f, 1f);
         static readonly string[] SkippedRootFiles = { "manifest.json", "icon.png", "readme.md", "changelog.md", "license", "license.txt", "license.md" };
+        const string MultiplayerName = "SSMP";
+        const string MultiplayerUrl = "https://github.com/Extremelyd1/SSMP/releases/latest/download/SSMP.zip";
 
         [DllImport("__Internal")]
         static extern void IOSPortPickFiles(string receiver);
@@ -47,15 +51,15 @@ namespace IOSPort
 
         Canvas canvas;
         RectTransform root, button, panel;
-        Text message, pageLabel, quitLabel;
-        RectTransform prev, next, add, quit, close;
+        Text message, pageLabel, quitLabel, multiplayerLabel;
+        RectTransform prev, next, add, multiplayer, quit, close;
         readonly List<Row> rows = new List<Row>();
         readonly List<Entry> entries = new List<Entry>();
         readonly HashSet<string> added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<int> fingers = new HashSet<int>();
         Font font, titleFont;
         Sprite panelSprite;
-        bool open, changed, picking;
+        bool open, changed, picking, downloading;
         int page;
         string deleteArmed;
         float deleteArmedUntil;
@@ -136,14 +140,17 @@ namespace IOSPort
             Anchor(pageLabel.rectTransform, new Vector2(0.15f, 0.115f), new Vector2(0.85f, 0.17f));
 
             add = Box(body, "add", 0.22f);
-            Anchor(add, new Vector2(0.03f, 0.02f), new Vector2(0.37f, 0.1f));
-            Label(add, "ADD MODS", 28);
+            Anchor(add, new Vector2(0.03f, 0.02f), new Vector2(0.27f, 0.1f));
+            Label(add, "ADD MODS", 26);
+            multiplayer = Box(body, "multiplayer", 0.22f);
+            Anchor(multiplayer, new Vector2(0.29f, 0.02f), new Vector2(0.57f, 0.1f));
+            multiplayerLabel = Label(multiplayer, "", 26);
             quit = Box(body, "quit", 0.22f);
-            Anchor(quit, new Vector2(0.39f, 0.02f), new Vector2(0.69f, 0.1f));
-            quitLabel = Label(quit, "QUIT GAME", 28);
+            Anchor(quit, new Vector2(0.59f, 0.02f), new Vector2(0.81f, 0.1f));
+            quitLabel = Label(quit, "QUIT GAME", 26);
             close = Box(body, "close", 0.16f);
-            Anchor(close, new Vector2(0.71f, 0.02f), new Vector2(0.97f, 0.1f));
-            Label(close, "CLOSE", 28);
+            Anchor(close, new Vector2(0.83f, 0.02f), new Vector2(0.97f, 0.1f));
+            Label(close, "CLOSE", 26);
             panel.gameObject.SetActive(false);
         }
 
@@ -237,7 +244,7 @@ namespace IOSPort
 
         void Tap(Vector2 point)
         {
-            if (picking)
+            if (picking || downloading)
                 return;
             if (Hit(close, point))
             {
@@ -252,6 +259,11 @@ namespace IOSPort
             if (Hit(add, point))
             {
                 AddMods();
+                return;
+            }
+            if (Hit(multiplayer, point))
+            {
+                StartCoroutine(GetMultiplayer());
                 return;
             }
             int pages = Mathf.Max(1, (entries.Count + RowsPerPage - 1) / RowsPerPage);
@@ -353,15 +365,22 @@ namespace IOSPort
                     string ext = Path.GetExtension(file).ToLowerInvariant();
                     if (ext == ".dll")
                     {
+                        // SSMP only finds its addons next to SSMP.dll.
+                        string ssmp = IsSsmpAddon(file) ? SsmpFolder() : null;
                         Directory.CreateDirectory(Plugins);
-                        File.Copy(file, Path.Combine(Plugins, Path.GetFileName(file)), true);
-                        names.Add(Path.GetFileName(file));
-                        added.Add(Path.GetFileName(file));
+                        File.Copy(file, Path.Combine(ssmp ?? Plugins, Path.GetFileName(file)), true);
+                        names.Add(Path.GetFileName(file) + (ssmp != null ? " (an SSMP addon, into SSMP's folder)" : ""));
+                        added.Add(ssmp != null ? Path.GetFileName(ssmp) : Path.GetFileName(file));
                     }
                     else if (ext == ".zip")
                     {
                         string problem = InstallZip(file, out string name);
                         if (problem != null) problems.Add(problem);
+                        else if (MoveSsmpAddon(name))
+                        {
+                            names.Add(name + " (an SSMP addon, into SSMP's folder)");
+                            added.Add(MultiplayerName);
+                        }
                         else { names.Add(name); added.Add(name); }
                     }
                     else
@@ -380,6 +399,97 @@ namespace IOSPort
                 changed = true;
             message.text = (names.Count > 0 ? "Added " + string.Join(", ", names) + ". Quit and reopen the game to load " + (names.Count == 1 ? "it." : "them.") : "")
                 + (problems.Count > 0 ? (names.Count > 0 ? " " : "") + string.Join(". ", problems) + "." : "");
+            Refresh();
+        }
+
+        // The folder SSMP.dll is in, or null.
+        static string SsmpFolder()
+        {
+            if (!Directory.Exists(Plugins))
+                return null;
+            string dll = Directory.GetFiles(Plugins, "SSMP.dll", SearchOption.AllDirectories).FirstOrDefault();
+            return dll != null ? Path.GetDirectoryName(dll) : null;
+        }
+
+        // An SSMP addon refers to SSMP's addon API and isn't a BepInEx plugin of its own (SSMP loads it).
+        static bool IsSsmpAddon(string dll)
+        {
+            if (Path.GetFileName(dll).Equals("SSMP.dll", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string text = System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(dll));
+            return text.Contains("SSMP.Api") && !text.Contains("BepInPlugin");
+        }
+
+        // A zip that turned out to be SSMP addons: its files move from plugins/<name> into SSMP's folder.
+        static bool MoveSsmpAddon(string name)
+        {
+            string from = Path.Combine(Plugins, name), ssmp = SsmpFolder();
+            if (ssmp == null || !Directory.Exists(from) || ssmp.StartsWith(from))
+                return false;
+            var dlls = Directory.GetFiles(from, "*.dll", SearchOption.AllDirectories);
+            if (dlls.Length == 0 || !dlls.All(IsSsmpAddon))
+                return false;
+            foreach (string file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+            {
+                string to = Path.Combine(ssmp, file.Substring(from.Length + 1));
+                Directory.CreateDirectory(Path.GetDirectoryName(to));
+                DeletePath(to);
+                File.Move(file, to);
+            }
+            DeletePath(from);
+            return true;
+        }
+
+        static bool HasMultiplayer() =>
+            Directory.Exists(Path.Combine(Plugins, MultiplayerName)) || Directory.Exists(Path.Combine(Disabled, MultiplayerName));
+
+        IEnumerator GetMultiplayer()
+        {
+            downloading = true;
+            bool update = HasMultiplayer();
+            message.text = (update ? "Updating" : "Downloading") + " SSMP (Silksong Multiplayer)...";
+            multiplayerLabel.text = "...";
+            string file = Path.Combine(Application.temporaryCachePath, MultiplayerName + ".zip");
+            using (var request = UnityWebRequest.Get(MultiplayerUrl))
+            {
+                request.downloadHandler = new DownloadHandlerFile(file) { removeFileOnAbort = true };
+                yield return request.SendWebRequest();
+                downloading = false;
+                if (request.result != UnityWebRequest.Result.Success)
+                {
+                    message.text = "Couldn't download SSMP (" + request.error + "). Check the internet connection and try again.";
+                    Refresh();
+                    yield break;
+                }
+            }
+            try
+            {
+                // An update replaces the copy wherever it is (on or off); turned-off copies stay off.
+                bool wasOff = !Directory.Exists(Path.Combine(Plugins, MultiplayerName)) && Directory.Exists(Path.Combine(Disabled, MultiplayerName));
+                string problem = InstallZip(file, out string name);
+                if (problem != null)
+                    message.text = problem + ".";
+                else
+                {
+                    if (wasOff)
+                    {
+                        DeletePath(Path.Combine(Disabled, name));
+                        Directory.Move(Path.Combine(Plugins, name), Path.Combine(Disabled, name));
+                    }
+                    changed = true;
+                    added.Add(name);
+                    message.text = "SSMP " + (update ? "updated" : "added") + ". Quit and reopen the game, then pick Start Multiplayer on the title screen."
+                        + " Addons for it go in with ADD MODS.";
+                }
+            }
+            catch (Exception e)
+            {
+                message.text = "Couldn't install SSMP: " + e.Message;
+            }
+            finally
+            {
+                try { File.Delete(file); } catch (Exception) { }
+            }
             Refresh();
         }
 
@@ -470,6 +580,7 @@ namespace IOSPort
             prev.gameObject.SetActive(pages > 1);
             next.gameObject.SetActive(pages > 1);
             quitLabel.text = changed ? "QUIT TO APPLY" : "QUIT GAME";
+            multiplayerLabel.text = HasMultiplayer() ? "UPDATE MULTIPLAYER" : "GET MULTIPLAYER";
             quit.GetComponent<Image>().color = new Color(1f, changed ? 0.82f : 1f, changed ? 0.4f : 1f, changed ? 0.45f : 0.22f);
         }
 

@@ -206,7 +206,7 @@ In the Files app under **On My iPhone > Silksong**:
 On PC, BepInEx loads mod DLLs while the game is running, and Harmony rewrites game functions in memory. iOS doesn't allow apps to load or change code at runtime, so `./build` does that work ahead of time and compiles everything into the app. Most mods work fine this way, but some things can't be done ahead of time:
 
 - **Harmony transpilers and IL manipulators, and MonoDetour ILHooks** (they rewrite code). They're skipped, and the mod's other patches still work. MonoDetour Prefix and Postfix hooks (used by ModMenu and others) work like Harmony patches.
-- **MonoMod hooks other than `Hook`** (`On.` / `IL.`, `ILHook`, `Detour`), `Reflection.Emit`, and loading DLLs at runtime. `new Hook(method, (orig, self, ...) => ...)` works, as long as the method has no `ref`/`out` parameters.
+- **MonoMod hooks other than `Hook`** (`On.` / `IL.`, `ILHook`, `Detour`), `Reflection.Emit`, and loading DLLs at runtime. `new Hook(method, (orig, self, ...) => ...)` works, as long as the method has no `ref`/`out` parameters. A mod loader IPA also runs `ILHook`s (see below).
 - **Asset bundles made for PC.** Unity bundles only work on the platform they were built for, so custom models and similar won't load. PNG, WAV and text files from mods are fine.
 - **BepInEx 6 mods.** Only BepInEx 5 is supported.
 - **Native DLLs** (C/C++).
@@ -232,8 +232,21 @@ On the phone:
 - Optional dependencies don't have to be added. Architect, for example, works with SSMP (multiplayer) and QuickWarp when they're installed and without them when they aren't. The log notes them ("refers to SSMP, which isn't installed").
 - **FN** (top right, next to MAP) opens a bar of F1 to F12 keys for mod menus. Tap FN or the bar's X to close it. In the layout editor (MENU + INV) the bar can be moved, and dragging its left or right edge makes it narrower or wider; the keys wrap onto more rows when it's narrow. FN can be deleted or added back like any button.
 - Taps work as mouse clicks, so mod windows with buttons and sliders can be used directly.
+- **GET MULTIPLAYER** in MODS downloads the latest [SSMP](https://github.com/Extremelyd1/SSMP) and installs it (UPDATE MULTIPLAYER once it's there). See [Multiplayer](#multiplayer).
+- MonoMod `ILHook`s work here, including ones on coroutines: the hook edits a copy of the method's original code (the build keeps it in the app), and the result runs as interpreted code. If a mod's IL pattern doesn't match the game, that hook is left out and logged, the same as on PC.
+- A mod's embedded files (images and data packed into its DLL) load as on PC, and mods that load other DLLs from their folder with `Assembly.LoadFrom` (SSMP addons) get the copy that's already loaded.
 
 On top of the limits above, mods loaded this way can't patch Unity engine functions (like `AudioSource.Play` or `SpriteRenderer.sprite`) or constructors. Patches like that show up in `LogOutput.log` as "has no hook point" and are skipped. Mods built in with `./build` don't have the engine function limit. Rarely, a mod passes the game a callback with an unusual mix of types that the build didn't prepare a bridge for; that shows up in the log as `NotSupportNative2Managed`. `modding/Unity/ModLoaderBridges.cs` lists the shapes that are covered, and adding the missing one there fixes it.
+
+### Multiplayer
+
+[SSMP](https://github.com/Extremelyd1/SSMP) works in the mod loader IPA. Get it with MODS > GET MULTIPLAYER, then quit and reopen the game. Everyone playing needs the same SSMP version (and the same SSMP addons); PC players can join phones and the other way round.
+
+- **Lobby code (easiest).** The host picks Start Multiplayer on the title screen, types a name, then Matchmaking > HOST LOBBY and a save. It shows a code like `8x92-AC44`. Everyone else types the code under Matchmaking and taps CONNECT. This goes through SSMP's lobby server, so it works over the internet without setting anything up. A few networks (some mobile data, strict school or work Wi-Fi) block the direct connection it makes; try another network if it won't connect.
+- **Same Wi-Fi.** The host picks Direct IP, types `26960` as the port and taps HOST. The others type the host's IP address (Settings > Wi-Fi > the network > IP Address) and the same port, then CONNECT. iOS asks once for permission to use the local network.
+- **Direct IP over the internet** needs UDP port 26960 forwarded on the host's router, or a VPN like Tailscale on everyone's devices.
+
+The host's game is the server, so the others drop out when the host quits. Addons go in with ADD MODS, as a zip or a DLL. SSMP only looks for addons next to `SSMP.dll`, so ADD MODS puts them there (Files > Silksong Mods > BepInEx > plugins > SSMP). SSMP's chat needs a keyboard, so it can't be opened on the phone yet.
 
 ---
 

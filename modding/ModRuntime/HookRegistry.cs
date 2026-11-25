@@ -31,6 +31,7 @@ namespace IOSPort.Mods
         static readonly MethodInfo[] clones = new MethodInfo[MaxHooks];
         static readonly HookEntry[] entries = new HookEntry[MaxHooks];
         static readonly object[] patchInfos = new object[MaxHooks];
+        static readonly MethodInfo[] bodies = new MethodInfo[MaxHooks]; // ILHooks' edited copies of the original
         static readonly Dictionary<int, List<DetourCall>> detours = new Dictionary<int, List<DetourCall>>();
         static readonly Dictionary<int, List<AroundCall>> arounds = new Dictionary<int, List<AroundCall>>();
         static readonly Dictionary<IntPtr, int> idsByHandle = new Dictionary<IntPtr, int>();
@@ -117,6 +118,17 @@ namespace IOSPort.Mods
                 Rebuild(call.Id, original);
         }
 
+        // body (static, taking the instance first) runs in place of the original; null goes back to the original.
+        internal static bool SetBody(MethodBase original, MethodInfo body)
+        {
+            if (!TryGetId(original, out int id))
+                return false;
+            lock (locker)
+                bodies[id] = body;
+            Rebuild(id, original);
+            return true;
+        }
+
         static bool TryGetId(MethodBase original, out int id)
         {
             lock (locker)
@@ -147,7 +159,7 @@ namespace IOSPort.Mods
                 hooks = detours.TryGetValue(id, out var list) ? list.ToArray() : new DetourCall[0];
                 around = arounds.TryGetValue(id, out var aroundList) ? aroundList.ToArray() : new AroundCall[0];
             }
-            var entry = HookEntry.Create(id, original, clones[id], patchInfos[id], hooks, around);
+            var entry = HookEntry.Create(id, original, clones[id], bodies[id], patchInfos[id], hooks, around);
             lock (locker)
             {
                 entries[id] = entry;
@@ -192,6 +204,7 @@ namespace IOSPort.Mods
     {
         public MethodBase Original;
         MethodInfo clone;
+        MethodInfo body;
         Type returnType;
         PatchCall[] prefixes, postfixes, finalizers;
         DetourCall[] detourPrefixes, detourPostfixes;
@@ -200,7 +213,7 @@ namespace IOSPort.Mods
 
         static readonly Type[] noTypes = new Type[0];
 
-        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, object patchInfo, DetourCall[] detours, AroundCall[] arounds)
+        public static HookEntry Create(int id, MethodBase original, MethodInfo clone, MethodInfo body, object patchInfo, DetourCall[] detours, AroundCall[] arounds)
         {
             var prefixes = Sorted(original, patchInfo, "prefixes");
             var postfixes = Sorted(original, patchInfo, "postfixes");
@@ -210,7 +223,7 @@ namespace IOSPort.Mods
                 foreach (var method in Sorted(original, patchInfo, kind))
                     HookRegistry.Log.LogWarning("Skipping " + kind.TrimEnd('s') + " " + method.DeclaringType + "." + method.Name + " on " + HookRegistry.Describe(original) + ": IL rewriting isn't possible on iOS.");
             }
-            if (prefixes.Count + postfixes.Count + finalizers.Count + detours.Length + arounds.Length == 0)
+            if (prefixes.Count + postfixes.Count + finalizers.Count + detours.Length + arounds.Length == 0 && body == null)
                 return null;
 
             var returnType = original is MethodInfo mi ? mi.ReturnType : typeof(void);
@@ -218,6 +231,7 @@ namespace IOSPort.Mods
             {
                 Original = original,
                 clone = clone,
+                body = body,
                 detourPrefixes = detours.Where(d => d.IsPrefix).ToArray(),
                 detourPostfixes = detours.Where(d => !d.IsPrefix).ToArray(),
                 arounds = arounds,
@@ -261,7 +275,7 @@ namespace IOSPort.Mods
             {
                 try
                 {
-                    return clone.Invoke(instance, args);
+                    return CallOriginal(instance, args);
                 }
                 catch (TargetInvocationException e) when (e.InnerException != null)
                 {
@@ -270,6 +284,20 @@ namespace IOSPort.Mods
                 }
             }
             return arounds[index].Invoke(instance, args, (self, inner) => RunAround(index - 1, self, inner));
+        }
+
+        object CallOriginal(object instance, object[] args)
+        {
+            if (body == null)
+                return clone.Invoke(instance, args);
+            if (Original.IsStatic)
+                return body.Invoke(null, args);
+            var all = new object[args.Length + 1];
+            all[0] = instance;
+            Array.Copy(args, 0, all, 1, args.Length);
+            object result = body.Invoke(null, all);
+            Array.Copy(all, 1, args, 0, args.Length); // ref/out arguments
+            return result;
         }
 
         public object Run(object instance, object[] args)
@@ -305,7 +333,7 @@ namespace IOSPort.Mods
             {
                 try
                 {
-                    call.Result = arounds.Length > 0 ? RunAround(arounds.Length - 1, instance, args) : clone.Invoke(instance, args);
+                    call.Result = arounds.Length > 0 ? RunAround(arounds.Length - 1, instance, args) : CallOriginal(instance, args);
                 }
                 catch (TargetInvocationException e) when (e.InnerException != null)
                 {

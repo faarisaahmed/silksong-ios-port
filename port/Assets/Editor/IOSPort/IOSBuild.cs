@@ -176,6 +176,8 @@ namespace IOSPort
             plist.root.SetBoolean("UIFileSharingEnabled", true);
             plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
             plist.root.SetBoolean("UIRequiresFullScreen", true);
+            // Multiplayer mods talk to other phones and PCs on the same Wi-Fi; iOS asks once.
+            plist.root.SetString("NSLocalNetworkUsageDescription", "Multiplayer mods use the local network to play with people on the same Wi-Fi.");
             plist.WriteToFile(plistPath);
 
             // Plugins/iOS/Rumble.mm.

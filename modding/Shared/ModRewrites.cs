@@ -171,6 +171,66 @@ namespace IOSPort.Mods
             return count;
         }
 
+        // Assembly.LoadFrom / LoadFile: a DLL from disk can't be loaded as it is on iOS. IOSPort.Mods.UserMods.LoadFrom
+        // returns the copy the mod loader already loaded (SSMP and HKMP load their addons from their own folder this way).
+        public static int RedirectAssemblyLoads(ModuleDefinition module)
+        {
+            TypeReference userMods = null;
+            int count = 0;
+            foreach (var type in module.GetTypes())
+            {
+                foreach (var method in type.Methods.Where(m => m.HasBody))
+                {
+                    foreach (var ins in method.Body.Instructions)
+                    {
+                        if (ins.OpCode != OpCodes.Call || !(ins.Operand is MethodReference mr) || mr.DeclaringType.FullName != "System.Reflection.Assembly"
+                            || mr.HasThis || !(mr.Name == "LoadFrom" || mr.Name == "LoadFile") || mr.Parameters.Count != 1
+                            || mr.Parameters[0].ParameterType.FullName != "System.String")
+                            continue;
+                        if (userMods == null)
+                            userMods = new TypeReference("IOSPort.Mods", "UserMods", module, Reference(module, "IOSPort.ModRuntime"));
+                        var redirected = new MethodReference("LoadFrom", mr.ReturnType, userMods);
+                        redirected.Parameters.Add(new ParameterDefinition(mr.Parameters[0].ParameterType));
+                        ins.Operand = redirected;
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
+        // Assembly.GetManifestResourceStream / GetManifestResourceNames / GetManifestResourceInfo on a mod loaded on the
+        // phone find nothing under IL2CPP; they go to IOSPort.Mods.ModResources, which has the mods' resources.
+        public static int RedirectResources(ModuleDefinition module)
+        {
+            TypeReference resources = null;
+            int count = 0;
+            foreach (var type in module.GetTypes())
+            {
+                foreach (var method in type.Methods.Where(m => m.HasBody))
+                {
+                    foreach (var ins in method.Body.Instructions)
+                    {
+                        if ((ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) || !(ins.Operand is MethodReference mr)
+                            || mr.DeclaringType.FullName != "System.Reflection.Assembly" || !mr.HasThis
+                            || !(mr.Name == "GetManifestResourceStream" || mr.Name == "GetManifestResourceNames" || mr.Name == "GetManifestResourceInfo"))
+                            continue;
+                        if (resources == null)
+                            resources = new TypeReference("IOSPort.Mods", "ModResources", module, Reference(module, "IOSPort.ModRuntime"));
+                        // Same stack: the assembly becomes the first argument of a static method.
+                        var redirected = new MethodReference(mr.Name, mr.ReturnType, resources);
+                        redirected.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                        foreach (var p in mr.Parameters)
+                            redirected.Parameters.Add(new ParameterDefinition(p.ParameterType));
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = redirected;
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
         // Keyboard reads (Input.GetKey/GetKeyDown/GetKeyUp, anyKey, anyKeyDown) go to IOSPort.VirtualKeys in the
         // game's scripts, which also counts the keys on the touch controls' F-key bar.
         public static int RedirectKeys(ModuleDefinition module)

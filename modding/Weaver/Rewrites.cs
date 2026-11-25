@@ -165,6 +165,107 @@ static class Rewrites
         });
     }
 
+    // MonoMod.RuntimeDetour: ILHook goes to IOSPort.Mods.ILHooks, which builds the edited method as interpreted code.
+    public static void PatchMonoModILHook(AssemblyDefinition runtimeDetour, ModuleDefinition runtime)
+    {
+        var module = runtimeDetour.MainModule;
+        var hooks = runtime.GetType("IOSPort.Mods.ILHooks");
+        MethodReference Runtime(string name) => module.ImportReference(hooks.Methods.First(m => m.Name == name));
+        var hook = module.GetType("MonoMod.RuntimeDetour.ILHook");
+        var objectCtor = module.ImportReference(new MethodReference(".ctor", module.TypeSystem.Void, module.TypeSystem.Object) { HasThis = true });
+        var manualApply = module.GetType("MonoMod.RuntimeDetour.ILHookConfig").Fields.First(f => f.Name == "ManualApply");
+
+        // ILHook(MethodBase from, ILContext.Manipulator manipulator, ref ILHookConfig config); the other constructors call it.
+        var main = hook.Methods.First(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 3 && m.Parameters[2].ParameterType.IsByReference);
+        ReplaceBody(main, il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, objectCtor);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Stfld, hook.Fields.First(f => f.Name == "Method"));
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Stfld, hook.Fields.First(f => f.Name == "Manipulator"));
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldfld, manualApply);
+            il.Emit(OpCodes.Call, Runtime("Create"));
+            il.Emit(OpCodes.Ret);
+        });
+        void Forward(string method, string to) => ReplaceBody(hook.Methods.First(m => m.Name == method && !m.HasParameters), il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, Runtime(to));
+            il.Emit(OpCodes.Ret);
+        });
+        Forward("Apply", "Apply");
+        Forward("Undo", "Undo");
+        Forward("Free", "Undo");
+        Forward("Dispose", "Undo");
+        Forward("get_IsApplied", "IsApplied");
+        ReplaceBody(hook.Methods.First(m => m.Name == "get_IsValid"), il =>
+        {
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+        });
+        // Ordering (Priority, ID, Before, After) isn't supported: hooks apply in the order they're added.
+        foreach (var setter in hook.Methods.Where(m => m.Name is "set_Priority" or "set_ID" or "set_Before" or "set_After"))
+            ReplaceBody(setter, il => il.Emit(OpCodes.Ret));
+    }
+
+    // Mono.Cecil, for ILHooks on the phone: importing a member of a generic type looks up its definition with
+    // Module.ResolveMethod/ResolveField(token), and new modules ask for the runtime's version; IL2CPP has neither.
+    public static void PatchCecil(AssemblyDefinition cecil)
+    {
+        var module = cecil.MainModule;
+        var importer = module.GetType("Mono.Cecil.DefaultReflectionImporter");
+        var corlib = module.TypeSystem.CoreLibrary;
+        TypeReference Type(string ns, string name, bool valueType = false) => new TypeReference(ns, name, module, corlib, valueType);
+        var memberInfo = Type("System.Reflection", "MemberInfo");
+        var methodBase = Type("System.Reflection", "MethodBase");
+        var fieldInfo = Type("System.Reflection", "FieldInfo");
+        var type = Type("System", "Type");
+        var methodHandle = Type("System", "RuntimeMethodHandle", true);
+        var fieldHandle = Type("System", "RuntimeFieldHandle", true);
+        var typeHandle = Type("System", "RuntimeTypeHandle", true);
+        MethodReference Method(TypeReference owner, string name, TypeReference returns, bool instance, params TypeReference[] parameters)
+        {
+            var m = new MethodReference(name, returns, owner) { HasThis = instance };
+            foreach (var p in parameters)
+                m.Parameters.Add(new ParameterDefinition(p));
+            return module.ImportReference(m);
+        }
+
+        // ResolveMethodDefinition(MethodBase method) / ResolveFieldDefinition(FieldInfo field):
+        //   MethodBase.GetMethodFromHandle(method.MethodHandle, method.DeclaringType.GetGenericTypeDefinition().TypeHandle)
+        void Resolve(string name, TypeReference member, TypeReference handle, string getHandle, string fromHandle)
+        {
+            ReplaceBody(importer.Methods.First(m => m.Name == name), il =>
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Callvirt, Method(member, getHandle, handle, true));
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Callvirt, Method(memberInfo, "get_DeclaringType", type, true));
+                il.Emit(OpCodes.Callvirt, Method(type, "GetGenericTypeDefinition", type, true));
+                il.Emit(OpCodes.Callvirt, Method(type, "get_TypeHandle", typeHandle, true));
+                il.Emit(OpCodes.Call, Method(member, fromHandle, member, false, handle, typeHandle));
+                il.Emit(OpCodes.Ret);
+            });
+        }
+        Resolve("ResolveMethodDefinition", methodBase, methodHandle, "get_MethodHandle", "GetMethodFromHandle");
+        Resolve("ResolveFieldDefinition", fieldInfo, fieldHandle, "get_FieldHandle", "GetFieldFromHandle");
+
+        // ModuleParameters.GetCurrentRuntime(): TargetRuntime.Net_4_0.
+        ReplaceBody(module.GetType("Mono.Cecil.ModuleParameters").Methods.First(m => m.Name == "GetCurrentRuntime"), il =>
+        {
+            il.Emit(OpCodes.Ldc_I4, (int)TargetRuntime.Net_4_0);
+            il.Emit(OpCodes.Ret);
+        });
+    }
+
     // Things that can't work on iOS, for the report.
     public static IEnumerable<string> Problems(ModuleDefinition mod)
     {
@@ -181,6 +282,7 @@ static class Rewrites
                     string? problem =
                         owner.StartsWith("System.Reflection.Emit.") ? "generates code at runtime (Reflection.Emit), which iOS blocks" :
                         owner.StartsWith("MonoMod.RuntimeDetour.Hook") && !owner.StartsWith("MonoMod.RuntimeDetour.HookGen") ? null : // MonoModHooks
+                        owner == "MonoMod.RuntimeDetour.ILHook" ? null : // ILHooks
                         owner.StartsWith("MonoMod.RuntimeDetour.") || owner.StartsWith("On.") || owner.StartsWith("IL.") ? "uses MonoMod hooks, which need runtime code patching" :
                         owner == "MonoDetour.MonoDetourManager" && mr.Name == "ILHook" ? "uses MonoDetour ILHooks (IL rewriting), which will be skipped; its Prefix/Postfix hooks work" :
                         owner == "System.Reflection.Assembly" && mr.Name is "LoadFile" or "LoadFrom" ? "loads DLLs from disk at runtime" :

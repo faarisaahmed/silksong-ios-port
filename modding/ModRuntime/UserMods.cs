@@ -20,7 +20,7 @@ namespace IOSPort.Mods
         const string FlagFile = "iosport/mod-loader.txt";
         const string AotFolder = "iosport/aot";
         // Bump when ModRewrites changes, so cached copies get redone.
-        const string RewriteVersion = "1";
+        const string RewriteVersion = "3";
 
         public sealed class Mod
         {
@@ -29,6 +29,7 @@ namespace IOSPort.Mods
             public string Error;        // why it didn't load
             public List<string> Missing = new List<string>(); // referenced DLLs that aren't installed
             public readonly List<string> Plugins = new List<string>(); // "Name version" of its BepInEx plugins
+            public string FullPath;     // the DLL's path
             public Assembly Assembly;
         }
 
@@ -38,7 +39,11 @@ namespace IOSPort.Mods
 
         static ManualLogSource log;
 
-        internal static void Init(string bundled) => Enabled = File.Exists(Path.Combine(bundled, FlagFile));
+        internal static void Init(string bundled)
+        {
+            Enabled = File.Exists(Path.Combine(bundled, FlagFile));
+            ILHooks.AotDir = Path.Combine(bundled, AotFolder);
+        }
 
         // Loads every mod DLL in plugins; returns those that loaded, with their files' paths.
         internal static List<(Assembly assembly, string location)> Load(string bundled, ManualLogSource logSource)
@@ -65,7 +70,7 @@ namespace IOSPort.Mods
             var pending = new List<(Mod mod, AssemblyDefinition definition, string path)>();
             foreach (string path in files)
             {
-                var mod = new Mod { File = path.Substring(Paths.PluginPath.Length + 1) };
+                var mod = new Mod { File = path.Substring(Paths.PluginPath.Length + 1), FullPath = Path.GetFullPath(path) };
                 Mods.Add(mod);
                 try
                 {
@@ -224,6 +229,10 @@ namespace IOSPort.Mods
         // The rewritten DLL, from the cache when this exact file was rewritten before.
         static byte[] Prepared(AssemblyDefinition definition, string path, Mod mod)
         {
+            // The mod's embedded resources, which IL2CPP can't serve for a DLL loaded at runtime.
+            ModResources.Register(definition.Name.Name, definition.MainModule.Resources.OfType<EmbeddedResource>()
+                .GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.First().GetResourceData()));
+
             byte[] original = File.ReadAllBytes(path);
             string hash;
             using (var sha = SHA1.Create())
@@ -237,6 +246,8 @@ namespace IOSPort.Mods
             int fieldRefs = ModRewrites.FieldRefs(definition.MainModule, unresolved);
             int fixes = ModRewrites.PatchMod(definition);
             int keys = ModRewrites.RedirectKeys(definition.MainModule);
+            ModRewrites.RedirectResources(definition.MainModule);
+            ModRewrites.RedirectAssemblyLoads(definition.MainModule);
             foreach (var u in unresolved)
                 log.LogWarning(mod.File + ": AccessTools.FieldRefAccess for " + u + " can't work on iPhone");
             if (fieldRefs + fixes + keys > 0)
@@ -256,6 +267,22 @@ namespace IOSPort.Mods
                 log.LogWarning("Couldn't cache " + mod.File + ": " + e.Message);
             }
             return bytes;
+        }
+
+        // Assembly.LoadFrom/LoadFile in a mod (ModRewrites.RedirectAssemblyLoads). Every DLL in the mods folder was already
+        // loaded, with the iOS fixes, when the game started, so that copy is the one returned.
+        public static Assembly LoadFrom(string path)
+        {
+            string full = Path.GetFullPath(path);
+            var mod = Mods.FirstOrDefault(m => m.FullPath != null && string.Equals(m.FullPath, full, StringComparison.OrdinalIgnoreCase));
+            if (mod?.Assembly != null)
+                return mod.Assembly;
+            if (mod?.Error != null && mod.Error.StartsWith("already"))
+                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == mod.Name)
+                    ?? throw new FileLoadException(Path.GetFileName(path) + " " + mod.Error);
+            if (mod?.Error != null)
+                throw new FileLoadException(Path.GetFileName(path) + " " + mod.Error);
+            return Assembly.Load(File.ReadAllBytes(path));
         }
 
         // Generic code in the game and .NET that the mods use with their own types runs from these DLLs' metadata.

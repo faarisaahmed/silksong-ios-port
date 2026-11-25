@@ -1,7 +1,10 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 namespace IOSPort
 {
@@ -9,7 +12,7 @@ namespace IOSPort
     // the touch HUD in the Simulator. Lines: "<seconds after gameplay starts> down <finger> <x> <y>",
     // "<seconds> up <finger>" or "<seconds> shot <name>" (x/y are safe-area fractions, 0,0 = bottom left).
     // "sdown" takes whole-screen fractions instead; "press <InputControlType>" / "release" hold a virtual
-    // controller button; "export" runs EXPORT SAVES and "import <files in Documents>" imports those files as IMPORT SAVES would; "pad <Input System layout>" plugs in a fake controller of that type (e.g. DualShock4GampadiOS) and "padpress"/"padrelease <control>" hold its buttons (e.g. select, leftShoulder); "noclip" and "warp" press the DebugTools buttons ("warp <scene> <gate>" goes elsewhere), "gates" logs the room's gates, "animcheck" logs animators with stale bindings, "menustyle <n>" shows a title screen style, "lever <name>" pulls that lever, "dial" logs the dial doors (animators and colliders); "cams" logs the cameras and blur planes, "disable <type>" turns that component off everywhere, "hide <name>" hides renderers by name, "front" logs what covers the middle of the screen; "rinfo <name>" logs those renderers' materials and shaders; "hud" logs the HUD blocks (HudLayout), "uistate" the menus' input state and selection, "deselect" clears the menu selection as a touch on nothing does, "rosaries <n>" picks some up; "fsmlog <object>" logs its FSMs state changes, "fsmstate <state> <object>" puts that object's PlayMaker FSM into a state (_ for spaces) "tp <x> <y>" moves Hornet and "pos <object>" logs where it is; "kill" deals Hornet lethal damage (to check the death effect); "god <InvincibilityStates>" sets the cheat invincibility, "silk" fills the silk spool, "setbool <PlayerData field> <true|false>" changes the save (hasDash...) and "hurt <damage> [object]" damages that enemy (or every active one). A first line of "title"
+    // controller button; "export" runs EXPORT SAVES and "import <files in Documents>" imports those files as IMPORT SAVES would; "pad <Input System layout>" plugs in a fake controller of that type (e.g. DualShock4GampadiOS) and "padpress"/"padrelease <control>" hold its buttons (e.g. select, leftShoulder); "noclip" and "warp" press the DebugTools buttons ("warp <scene> <gate>" goes elsewhere), "gates" logs the room's gates, "animcheck" logs animators with stale bindings, "menustyle <n>" shows a title screen style, "lever <name>" pulls that lever, "dial" logs the dial doors (animators and colliders); "cams" logs the cameras and blur planes, "disable <type>" turns that component off everywhere, "hide <name>" hides renderers by name, "front" logs what covers the middle of the screen; "rinfo <name>" logs those renderers' materials and shaders; "hud" logs the HUD blocks (HudLayout), "uistate" the menus' input state and selection, "deselect" clears the menu selection as a touch on nothing does, "rosaries <n>" picks some up; "fsmlog <object>" logs its FSMs state changes, "fsmstate <state> <object>" puts that object's PlayMaker FSM into a state (_ for spaces) "tp <x> <y>" moves Hornet and "pos <object>" logs where it is; "kill" deals Hornet lethal damage (to check the death effect); "god <InvincibilityStates>" sets the cheat invincibility, "silk" fills the silk spool, "setbool <PlayerData field> <true|false>" changes the save (hasDash...) and "hurt <damage> [object]" damages that enemy (or every active one). Mod menus (Unity UI, which fake touches don't reach): "uilist" logs the active buttons and text boxes with where they are, "uiclick <x> <y>" clicks what's there and "uitype <text>" types into the text box clicked last. A first line of "title"
     // starts the clock on the title screen instead of in gameplay.
     public class TouchScript : MonoBehaviour
     {
@@ -61,6 +64,12 @@ namespace IOSPort
                     CheatManager.Invincibility = (CheatManager.InvincibilityStates)System.Enum.Parse(typeof(CheatManager.InvincibilityStates), p[2]);
                 else if (p[1] == "silk" && HeroController.instance != null)
                     HeroController.instance.AddSilk(PlayerData.instance.CurrentSilkMax, false);
+                else if (p[1] == "uilist")
+                    UIList();
+                else if (p[1] == "uiclick" && p.Length >= 4)
+                    UIClick(float.Parse(p[2], CultureInfo.InvariantCulture), float.Parse(p[3], CultureInfo.InvariantCulture));
+                else if (p[1] == "uitype" && p.Length >= 3)
+                    UIType(string.Join(" ", p, 2, p.Length - 2));
                 else if (p[1] == "setbool" && p.Length >= 4)
                     PlayerData.instance.SetBool(p[2], p[3] == "true");
                 else if (p[1] == "hurt" && p.Length >= 3)
@@ -363,6 +372,78 @@ namespace IOSPort
             }
             Debug.Log("[IOSPort] camera blur spacing=" + CameraBlurPlane.Spacing + " vibrancy=" + CameraBlurPlane.Vibrancy
                 + " maskLerp=" + CameraBlurPlane.MaskLerp);
+        }
+
+        GameObject lastClicked;
+
+        static Vector2 SafeToScreen(float x, float y)
+        {
+            var sa = Screen.safeArea;
+            return new Vector2(sa.x + x * sa.width, sa.y + y * sa.height);
+        }
+
+        static Vector2 ScreenToSafe(Vector2 point)
+        {
+            var sa = Screen.safeArea;
+            return new Vector2((point.x - sa.x) / sa.width, (point.y - sa.y) / sa.height);
+        }
+
+        static void UIList()
+        {
+            foreach (var selectable in Selectable.allSelectablesArray)
+            {
+                if (!selectable.isActiveAndEnabled || !(selectable.transform is RectTransform rect))
+                    continue;
+                var canvas = selectable.GetComponentInParent<Canvas>();
+                var cam = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+                var corners = new Vector3[4];
+                rect.GetWorldCorners(corners);
+                var center = ScreenToSafe(RectTransformUtility.WorldToScreenPoint(cam, (corners[0] + corners[2]) / 2f));
+                string label = selectable is InputField field ? "input '" + field.text + "'" : "'" + selectable.GetComponentInChildren<Text>(true)?.text + "'";
+                Debug.Log("[IOSPort] ui " + selectable.GetType().Name + " " + selectable.name + " " + label
+                    + " at " + center.x.ToString("0.000", CultureInfo.InvariantCulture) + " " + center.y.ToString("0.000", CultureInfo.InvariantCulture));
+            }
+        }
+
+        void UIClick(float x, float y)
+        {
+            var es = EventSystem.current;
+            if (es == null)
+            {
+                Debug.Log("[IOSPort] uiclick: no EventSystem");
+                return;
+            }
+            var data = new PointerEventData(es) { position = SafeToScreen(x, y), button = PointerEventData.InputButton.Left };
+            var hits = new List<RaycastResult>();
+            es.RaycastAll(data, hits);
+            if (hits.Count == 0)
+            {
+                Debug.Log("[IOSPort] uiclick: nothing at " + x + " " + y);
+                return;
+            }
+            var go = hits[0].gameObject;
+            data.pointerCurrentRaycast = data.pointerPressRaycast = hits[0];
+            // A touch enters what it lands on first (some mod buttons only fire on release while hovered).
+            ExecuteEvents.ExecuteHierarchy(go, data, ExecuteEvents.pointerEnterHandler);
+            var pressed = ExecuteEvents.ExecuteHierarchy(go, data, ExecuteEvents.pointerDownHandler) ?? ExecuteEvents.GetEventHandler<IPointerClickHandler>(go);
+            data.pointerPress = pressed;
+            ExecuteEvents.Execute(pressed, data, ExecuteEvents.pointerUpHandler);
+            ExecuteEvents.Execute(pressed, data, ExecuteEvents.pointerClickHandler);
+            lastClicked = pressed ?? go;
+            Debug.Log("[IOSPort] uiclick: " + go.name + " -> " + (pressed != null ? pressed.name : "no handler"));
+        }
+
+        void UIType(string text)
+        {
+            var field = lastClicked != null ? lastClicked.GetComponentInParent<InputField>() : null;
+            if (field == null)
+            {
+                Debug.Log("[IOSPort] uitype: click a text box first");
+                return;
+            }
+            field.text = text;
+            field.onEndEdit.Invoke(text);
+            Debug.Log("[IOSPort] uitype: " + field.name + " = " + text);
         }
     }
 }

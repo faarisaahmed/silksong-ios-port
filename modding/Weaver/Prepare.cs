@@ -138,8 +138,17 @@ static class Prepare
             foreach (var asm in game.Weavable.Values.Where(a => a.Name.Name.StartsWith("Assembly-CSharp") || a.Name.Name == "PlayMaker" || a.Name.Name.StartsWith("TeamCherry.")))
                 foreach (var type in asm.MainModule.GetTypes())
                 {
-                    if (type.Name.StartsWith("<") || type.Namespace.StartsWith("IOSPort") || type.Namespace.StartsWith("IOSPortGenerated"))
+                    if (type.Namespace.StartsWith("IOSPort") || type.Namespace.StartsWith("IOSPortGenerated"))
                         continue;
+                    if (type.Name.StartsWith("<"))
+                    {
+                        // Coroutines and async methods: their state machine's MoveNext (mods patch those too, and
+                        // IL hooks often target them).
+                        var moveNext = type.Name.Contains(">d__") ? type.Methods.FirstOrDefault(m => m.Name == "MoveNext") : null;
+                        if (moveNext != null && HookWeaver.CantHook(moveNext, game) == null)
+                            discovery.Targets.TryAdd(moveNext, "mod loader: every game method");
+                        continue;
+                    }
                     foreach (var method in type.Methods)
                         if (!method.Name.StartsWith("<") && HookWeaver.CantHook(method, game) == null)
                             discovery.Targets.TryAdd(method, "mod loader: every game method");
@@ -220,10 +229,17 @@ static class Prepare
                 Rewrites.PatchHarmony(harmony, runtime.MainModule);
                 harmony.Write(target);
             }
+            else if (core == "Mono.Cecil")
+            {
+                using var cecil = AssemblyDefinition.ReadAssembly(src, new ReaderParameters { AssemblyResolver = game.Resolver });
+                Rewrites.PatchCecil(cecil);
+                cecil.Write(target);
+            }
             else if (core == "MonoMod.RuntimeDetour")
             {
                 using var runtimeDetour = AssemblyDefinition.ReadAssembly(src, new ReaderParameters { AssemblyResolver = game.Resolver });
                 Rewrites.PatchMonoModHook(runtimeDetour, runtime.MainModule);
+                Rewrites.PatchMonoModILHook(runtimeDetour, runtime.MainModule);
                 runtimeDetour.Write(target);
             }
             else if (core == "BepInEx")
