@@ -178,6 +178,8 @@ OUT=$HERE/output/$NAME.ipa
 $HERE/tools/make_ipa.sh $XCODE $WORK/build/DerivedData $OUT.partial >$LOG/xcode.log 2>&1 \
   || { grep -E "error:" $LOG/xcode.log | head; fail "Xcode build failed (see xcode.log)"; }
 mv $OUT.partial $OUT
+# Unity writes the Xcode project again each build, so keeping it doesn't speed the next one up much.
+rm -rf $WORK/build/DerivedData $XCODE
 
 print
 print -P "%F{green}Done:%f $OUT ($(du -h $OUT | cut -f1))"

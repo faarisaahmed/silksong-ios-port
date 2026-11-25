@@ -27,7 +27,8 @@ APP=$(find "$DERIVED/Build/Products" -maxdepth 2 -name "*.app" -type d | head -1
 [[ -d "$APP" ]] || { echo "No .app produced"; exit 1; }
 
 rm -rf "$STAGE" && mkdir -p "$STAGE/Payload"
-cp -R "$APP" "$STAGE/Payload/"
+# Moved, not copied: the app is about 2 GB and the derived data is deleted after this anyway.
+mv "$APP" "$STAGE/Payload/"
 rm -f "$OUT"
 (cd "$STAGE" && zip -qry "$OUT" Payload)
 rm -rf "$STAGE"
