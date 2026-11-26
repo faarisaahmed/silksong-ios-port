@@ -247,7 +247,13 @@ namespace IOSPort.Mods
                     log.LogInfo("Loading [" + info + "]");
                     UserMods.Mods.Find(m => m.Assembly == pluginTypes[info].Assembly)?.Plugins.Add(info.Metadata.Name + " " + info.Metadata.Version);
                     Chainloader.PluginInfos[info.Metadata.GUID] = info;
+                    // IL2CPP runs a class's static constructor when Unity creates the component, where Unity forbids
+                    // engine calls like making a texture (Architect makes a sprite in one); Mono runs it later, in
+                    // Awake. Running it first works like on PC.
+                    System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(pluginTypes[info].TypeHandle);
                     var instance = (BaseUnityPlugin)manager.AddComponent(pluginTypes[info]);
+                    if (instance == null)
+                        throw new Exception("Unity couldn't create its plugin component (the log has why)");
                     SetInfo(info, "Instance", instance);
                     loaded[info.Metadata.GUID] = info.Metadata.Version;
                 }
