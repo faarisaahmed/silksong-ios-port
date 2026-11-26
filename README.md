@@ -230,7 +230,7 @@ On the phone:
 - Or copy mods into **Files > Silksong Mods > BepInEx > plugins** yourself, unzipped like on PC. Turned off mods go to `BepInEx/disabled`.
 - The libraries in `modding/libraries.txt` (MonoDetour, UnityHelper, WavLib, FsmUtil, I18N, SilksongPrepatcher, AssetHelper, DataManager) are built in, like BepInEx and Harmony, so mods that need them work without adding them. SilksongPrepatcher has to be: it changes the game's code, which on iPhone can only happen when the IPA is built. Other dependencies have to be added like any mod; MODS shows what's missing ("needs org.silksong-modding.modmenu...").
 - Optional dependencies don't have to be added. Architect, for example, works with SSMP (multiplayer) and QuickWarp when they're installed and without them when they aren't. The log notes them ("refers to SSMP, which isn't installed").
-- **FN** (top right, next to MAP) opens a bar of F1 to F12 keys for mod menus. Tap FN or the bar's X to close it. In the layout editor (MENU + INV) the bar can be moved, and dragging its left or right edge makes it narrower or wider; the keys wrap onto more rows when it's narrow. FN can be deleted or added back like any button.
+- **FN** (top right, next to MAP) opens a bar of F1 to F12 keys for mod menus. Tap FN or the bar's X to close it. In the layout editor (MENU + INV) the bar can be moved, and dragging its left or right edge makes it narrower or wider; the keys wrap onto more rows when it's narrow. FN can be deleted or added back like any button. Tapping the bar in the layout editor also opens its menu: **ADD KEYS** shows every key it can have (letters, numbers, Delete, Enter, arrows and so on), and a tapped key can be moved along the bar or removed.
 - Taps work as mouse clicks, so mod windows with buttons and sliders can be used directly.
 - **GET MULTIPLAYER** in MODS downloads the latest [SSMP](https://github.com/Extremelyd1/SSMP) and installs it (UPDATE MULTIPLAYER once it's there). See [Multiplayer](#multiplayer).
 - MonoMod `ILHook`s work here, including ones on coroutines: the hook edits a copy of the method's original code (the build keeps it in the app), and the result runs as interpreted code. If a mod's IL pattern doesn't match the game, that hook is left out and logged, the same as on PC.
@@ -260,7 +260,7 @@ The host's game is the server, so the others drop out when the host quits. Addon
 - Automatic save backups in `SaveBackups/`, one file per save slot each time it changes (`Save 1 - 2026-11-04 19.30.dat`, the newest 15 kept), and an **Export saves** button that zips your saves to share or keep in iCloud.
 - **Import saves** (title screen settings panel) takes a zip from Export saves, or `user1.dat` to `user4.dat` from a PC or another phone. `userN.dat` and a backup (`Save N - <date>.dat`) go into slot N, a `.dat` with any other name goes into the first empty slot. Whatever was in those slots is backed up to `SaveBackups/` first.
 - Saves and mod files visible in the Files app.
-- Builds with mods get an FN button with F1-F12 keys for mod menus, and mod loader IPAs a MODS screen on the title screen (see [Mod loader IPA](#mod-loader-ipa)).
+- Builds with mods get an FN button with a bar of keys for mod menus (F1-F12 to start, more can be added), and mod loader IPAs a MODS screen on the title screen (see [Mod loader IPA](#mod-loader-ipa)).
 - Runs at the screen's refresh rate instead of iOS's default 30 fps cap.
 
 ## Freeing up space

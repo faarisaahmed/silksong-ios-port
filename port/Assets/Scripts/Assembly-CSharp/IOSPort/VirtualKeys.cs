@@ -7,11 +7,52 @@ using UnityEngine.InputSystem.LowLevel;
 
 namespace IOSPort
 {
-    // Keyboard keys pressed from the touch controls' F-key bar, for mods (most open their menus with F1-F12).
-    // Mods' Input.GetKey/GetKeyDown/GetKeyUp calls are pointed here when they're loaded (ModRewrites.RedirectKeys),
-    // and the keys also go to a virtual Input System keyboard for mods that read Keyboard.current.
+    // Keyboard keys pressed from the touch controls' key bar, for mods (most open their menus with F1-F12, some use
+    // other keys). Mods' Input.GetKey/GetKeyDown/GetKeyUp calls are pointed here when they're loaded
+    // (ModRewrites.RedirectKeys), and the keys also go to a virtual Input System keyboard for mods that read
+    // Keyboard.current.
     public static class VirtualKeys
     {
+        // The keys the layout editor offers for the bar, in the order its key picker shows them, with their labels,
+        // their names for Input.GetKey("...") and the Input System's key.
+        public static readonly (KeyCode key, string label, string name, Key inputKey)[] Choices = BuildChoices();
+
+        static (KeyCode, string, string, Key)[] BuildChoices()
+        {
+            var list = new List<(KeyCode, string, string, Key)>();
+            for (int i = 0; i < 12; i++)
+                list.Add((KeyCode.F1 + i, "F" + (i + 1), "f" + (i + 1), Key.F1 + i));
+            for (char c = 'A'; c <= 'Z'; c++)
+                list.Add((KeyCode.A + (c - 'A'), c.ToString(), char.ToLowerInvariant(c).ToString(), Key.A + (c - 'A')));
+            for (int i = 1; i <= 10; i++)
+                list.Add((KeyCode.Alpha0 + i % 10, (i % 10).ToString(), (i % 10).ToString(), i == 10 ? Key.Digit0 : Key.Digit1 + (i - 1)));
+            list.AddRange(new (KeyCode, string, string, Key)[]
+            {
+                (KeyCode.Escape, "ESC", "escape", Key.Escape), (KeyCode.Tab, "TAB", "tab", Key.Tab),
+                (KeyCode.Backspace, "BKSP", "backspace", Key.Backspace), (KeyCode.Delete, "DEL", "delete", Key.Delete),
+                (KeyCode.Return, "ENTER", "return", Key.Enter), (KeyCode.Space, "SPACE", "space", Key.Space),
+                (KeyCode.LeftShift, "SHIFT", "left shift", Key.LeftShift), (KeyCode.LeftControl, "CTRL", "left ctrl", Key.LeftCtrl),
+                (KeyCode.LeftAlt, "ALT", "left alt", Key.LeftAlt),
+                (KeyCode.UpArrow, "UP", "up", Key.UpArrow), (KeyCode.DownArrow, "DOWN", "down", Key.DownArrow),
+                (KeyCode.LeftArrow, "LEFT", "left", Key.LeftArrow), (KeyCode.RightArrow, "RIGHT", "right", Key.RightArrow),
+                (KeyCode.Insert, "INS", "insert", Key.Insert), (KeyCode.Home, "HOME", "home", Key.Home), (KeyCode.End, "END", "end", Key.End),
+                (KeyCode.PageUp, "PGUP", "page up", Key.PageUp), (KeyCode.PageDown, "PGDN", "page down", Key.PageDown),
+                (KeyCode.BackQuote, "`", "`", Key.Backquote), (KeyCode.Minus, "-", "-", Key.Minus), (KeyCode.Equals, "=", "=", Key.Equals),
+                (KeyCode.LeftBracket, "[", "[", Key.LeftBracket), (KeyCode.RightBracket, "]", "]", Key.RightBracket),
+                (KeyCode.Semicolon, ";", ";", Key.Semicolon), (KeyCode.Quote, "'", "'", Key.Quote), (KeyCode.Comma, ",", ",", Key.Comma),
+                (KeyCode.Period, ".", ".", Key.Period), (KeyCode.Slash, "/", "/", Key.Slash), (KeyCode.Backslash, "\\", "\\", Key.Backslash),
+            });
+            return list.ToArray();
+        }
+
+        public static string Label(KeyCode key)
+        {
+            foreach (var c in Choices)
+                if (c.key == key)
+                    return c.label;
+            return key.ToString().ToUpperInvariant();
+        }
+
         static readonly HashSet<KeyCode> held = new HashSet<KeyCode>();
         static readonly Dictionary<KeyCode, int> downFrame = new Dictionary<KeyCode, int>();
         static readonly Dictionary<KeyCode, int> upFrame = new Dictionary<KeyCode, int>();
@@ -82,13 +123,19 @@ namespace IOSPort
             }
         }
 
-        // Input.GetKey("f1") style names, for the keys the bar has.
+        // Input.GetKey("f1") style names, for the keys the bar can have.
         static bool Parse(string name, out KeyCode key)
         {
             key = KeyCode.None;
-            if (string.IsNullOrEmpty(name) || name.Length < 2 || (name[0] != 'f' && name[0] != 'F'))
+            if (string.IsNullOrEmpty(name))
                 return false;
-            return int.TryParse(name.Substring(1), out int n) && n >= 1 && n <= 15 && (key = KeyCode.F1 + (n - 1)) != KeyCode.None;
+            foreach (var c in Choices)
+                if (string.Equals(c.name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    key = c.key;
+                    return true;
+                }
+            return false;
         }
 
         // A keyboard device of our own, so Keyboard.current sees the bar's keys too.
@@ -102,9 +149,9 @@ namespace IOSPort
                 if (keyboard == null)
                     keyboard = InputSystem.AddDevice<Keyboard>("IOSPort Touch Keys");
                 var state = new KeyboardState();
-                foreach (var k in held)
-                    if (k >= KeyCode.F1 && k <= KeyCode.F12)
-                        state.Set(Key.F1 + (k - KeyCode.F1), true);
+                foreach (var c in Choices)
+                    if (held.Contains(c.key))
+                        state.Set(c.inputKey, true);
                 InputSystem.QueueStateEvent(keyboard, state);
             }
             catch (Exception e)

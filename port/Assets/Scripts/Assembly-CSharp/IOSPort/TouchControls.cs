@@ -21,9 +21,10 @@ namespace IOSPort
     //    delete it, ADD for a new one. The game's HUD shows there as boxes that work the same way (see HudLayout):
     //    one for all of it at first, which the action menu can split into the masks, the spool and the rosary/shard
     //    counters. The layout is saved in PlayerPrefs.
-    //  - Builds with mods also get FN, which opens a bar of F1-F12 keys for mod menus (FKeyBar, VirtualKeys); the
-    //    bar stays up until FN or its X is tapped. In remap mode it can be moved, and its edges dragged to make it
-    //    narrower (the keys wrap onto more rows) or wider.
+    //  - Builds with mods also get FN, which opens a bar of keyboard keys for mod menus (FKeyBar, VirtualKeys):
+    //    F1-F12 at first. The bar stays up until FN or its X is tapped. In remap mode it can be moved, and its
+    //    edges dragged to make it narrower (the keys wrap onto more rows) or wider; tapping it opens its menu,
+    //    where keys are added (any letter, number or common key), removed and moved along.
     // Art: button icons from the Silksong mobile HUD (Resources/IOSPortHud).
     [DefaultExecutionOrder(-1000)]
     public class TouchControls : MonoBehaviour
@@ -53,6 +54,9 @@ namespace IOSPort
             public float hudMasksX, hudMasksY, hudSpoolX, hudSpoolY;
             // Mod builds add the FN button once; if it gets deleted it stays deleted.
             public bool fnAdded;
+            // The key bar's keys (KeyCode names), in order; keysSet once the layout has its own list.
+            public bool keysSet;
+            public List<string> keys = new List<string>();
         }
 
         class Role
@@ -188,11 +192,12 @@ namespace IOSPort
         int stickFinger = -1;
         Vector2 ringCenter, knobOffset;
 
-        // F-key bar (mod builds), open from an FN tap until FN or its X is tapped again.
+        // Key bar (mod builds), open from an FN tap until FN or its X is tapped again. barKeys: its keys, in order.
         FKeyBar fkeys;
         Item fkeyItem;
         bool fkeysOpen;
-        readonly bool[] fkeyHeld = new bool[FKeyBar.Close];
+        readonly List<KeyCode> barKeys = new List<KeyCode>();
+        readonly HashSet<KeyCode> fkeyHeld = new HashSet<KeyCode>();
         readonly HashSet<int> fkeyFingers = new HashSet<int>();
 
         // Settings panel, opened from the gear on the title screen or SETTINGS in remap mode.
@@ -202,7 +207,11 @@ namespace IOSPort
 
         // Remap mode
         bool remapping, chordLatched;
-        RectTransform remapPanel, rolePicker, stickMenu;
+        RectTransform remapPanel, rolePicker, stickMenu, barMenu, keyPicker;
+        // The key picked on the key bar in remap mode (-1: none), for the bar menu's MOVE and REMOVE.
+        int selectedKey = -1;
+        readonly List<(Image image, KeyCode key)> keyPickerCells = new List<(Image, KeyCode)>();
+        readonly List<(RectTransform cell, bool keyOnly)> barMenuCells = new List<(RectTransform, bool)>();
         Text remapHint;
         Control selected; // a button or a HUD item
         bool selectedStick, selectedBar;
@@ -261,7 +270,16 @@ namespace IOSPort
             l.items.Add(new Item { id = "hud", role = HudRole, hud = AllHud });
             if (VirtualKeys.ModsPresent)
                 AddFnItems(l);
+            SetDefaultKeys(l);
             return l;
+        }
+
+        static void SetDefaultKeys(Layout l)
+        {
+            l.keys = new List<string>();
+            for (int i = 0; i < 12; i++)
+                l.keys.Add((KeyCode.F1 + i).ToString());
+            l.keysSet = true;
         }
 
         // FN left of MAP; its bar across the top, F1-F12 in one row.
@@ -416,6 +434,29 @@ namespace IOSPort
             }
             fkeys = new FKeyBar(hud, font, panelSprite, TextColor);
             fkeys.Rect.gameObject.SetActive(false);
+            LoadBarKeys();
+        }
+
+        void LoadBarKeys()
+        {
+            if (!layout.keysSet)
+                SetDefaultKeys(layout);
+            barKeys.Clear();
+            foreach (var name in layout.keys)
+                if (Enum.TryParse(name, out KeyCode key) && key != KeyCode.None && !barKeys.Contains(key))
+                    barKeys.Add(key);
+            fkeys?.SetKeys(barKeys);
+        }
+
+        // After the bar's keys change: saved in the layout, the bar rebuilt.
+        void BarKeysChanged()
+        {
+            ReleaseFKeys();
+            layout.keys = barKeys.ConvertAll(k => k.ToString());
+            layout.keysSet = true;
+            fkeys.SetKeys(barKeys);
+            PlaceFKeys();
+            SaveLayout();
         }
 
         void PlaceFKeys()
@@ -450,39 +491,38 @@ namespace IOSPort
                 ReleaseFKeys();
                 return;
             }
-            var down = new bool[FKeyBar.Close];
+            var down = new HashSet<KeyCode>();
             foreach (var t in touches)
             {
                 if (!fkeys.Contains(t.Value, 4f))
                     continue;
                 fkeyFingers.Add(t.Key);
                 int key = fkeys.KeyAt(t.Value);
-                if (key == FKeyBar.Close && newTouches.Contains(t.Key))
+                if (key == fkeys.Close && newTouches.Contains(t.Key))
                 {
                     fkeysOpen = false;
                     ReleaseFKeys();
                     fkeys.Rect.gameObject.SetActive(false);
                     return;
                 }
-                if (key >= 0 && key < FKeyBar.Close)
-                    down[key] = true;
+                if (key >= 0 && key < barKeys.Count)
+                    down.Add(barKeys[key]);
             }
-            for (int i = 0; i < down.Length; i++)
-            {
-                fkeyHeld[i] = down[i];
-                VirtualKeys.Set(KeyCode.F1 + i, down[i]);
-            }
-            fkeys.Style(false, false, i => i < fkeyHeld.Length && fkeyHeld[i]);
+            foreach (var key in fkeyHeld)
+                if (!down.Contains(key))
+                    VirtualKeys.Set(key, false);
+            foreach (var key in down)
+                VirtualKeys.Set(key, true);
+            fkeyHeld.Clear();
+            fkeyHeld.UnionWith(down);
+            fkeys.Style(false, false, -1, i => i < barKeys.Count && fkeyHeld.Contains(barKeys[i]));
         }
 
         void ReleaseFKeys()
         {
-            for (int i = 0; i < fkeyHeld.Length; i++)
-            {
-                if (fkeyHeld[i])
-                    VirtualKeys.Set(KeyCode.F1 + i, false);
-                fkeyHeld[i] = false;
-            }
+            foreach (var key in fkeyHeld)
+                VirtualKeys.Set(key, false);
+            fkeyHeld.Clear();
         }
 
         // An FN tap opens or closes the bar.
@@ -1113,6 +1153,7 @@ namespace IOSPort
             remapping = true;
             selected = null;
             selectedStick = selectedBar = false;
+            selectedKey = -1;
             dragFinger = -1;
             moveHistory.Clear();
             DisarmReset();
@@ -1147,6 +1188,9 @@ namespace IOSPort
             }
             rolePicker.gameObject.SetActive(false);
             stickMenu.gameObject.SetActive(false);
+            barMenu.gameObject.SetActive(false);
+            keyPicker.gameObject.SetActive(false);
+            selectedKey = -1;
             SaveLayout();
             ResetButtons();
             chordLatched = touches.Count > 0; // don't re-trigger while the chord fingers are still down
@@ -1161,7 +1205,7 @@ namespace IOSPort
             }
             TintMovement(selectedStick ? new Color(1f, 0.82f, 0.4f, 1f) : Color.white);
             if (HasFn)
-                fkeys.Style(true, selectedBar, _ => false);
+                fkeys.Style(true, selectedBar, selectedKey, _ => false);
             PlaceHudBoxes();
 
             // MENU + INV again leaves remap mode.
@@ -1195,8 +1239,16 @@ namespace IOSPort
                     // Finger lifted: a tap (no real movement) on a button opens the action picker.
                     if (!dragMoved && selected != null)
                         OpenRolePicker();
-                    if (!dragMoved && (selectedStick || selectedBar))
+                    if (!dragMoved && selectedStick)
                         stickMenu.gameObject.SetActive(true);
+                    if (!dragMoved && selectedBar)
+                    {
+                        // A tap on one of its keys picks that key, for MOVE and REMOVE.
+                        int key = dragEdge == 0 ? fkeys.KeyAt(dragStart) : -1;
+                        selectedKey = key >= 0 && key < barKeys.Count ? key : -1;
+                        OpenBarMenu();
+                        UpdateRemapHint();
+                    }
                     var moved = selectedStick ? stickItem : selectedBar ? fkeyItem : selected?.Item;
                     if (dragMoved && moved != null)
                     {
@@ -1250,7 +1302,11 @@ namespace IOSPort
                     continue;
                 var point = touches[id];
                 if (rolePicker.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(rolePicker, point)
-                    || stickMenu.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(stickMenu, point))
+                    || stickMenu.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(stickMenu, point)
+                    || barMenu.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(barMenu, point))
+                    continue;
+                // The key picker covers the screen until DONE.
+                if (keyPicker.gameObject.activeSelf)
                     continue;
                 // The F-key bar is drawn over the buttons, so it gets first pick.
                 int edge = HasFn ? fkeys.EdgeAt(point) : 0;
@@ -1261,6 +1317,8 @@ namespace IOSPort
                     hit = HudBoxAt(point);
                 rolePicker.gameObject.SetActive(false);
                 stickMenu.gameObject.SetActive(false);
+                barMenu.gameObject.SetActive(false);
+                selectedKey = -1;
                 selected = hit;
                 selectedStick = stickHit;
                 selectedBar = barHit;
@@ -1323,7 +1381,9 @@ namespace IOSPort
             }
             if (selectedBar)
             {
-                remapHint.text = "F-key bar selected: drag to move it, drag its left or right edge to make it narrower (more rows) or wider. SIZE - / + for bigger keys, tap it to MOVE BACK.";
+                remapHint.text = selectedKey >= 0
+                    ? VirtualKeys.Label(barKeys[selectedKey]) + " key selected: MOVE it along the bar or REMOVE it. ADD KEYS puts more keys on the bar."
+                    : "Key bar selected: drag to move it, drag its left or right edge to make it narrower or wider. SIZE - / + for bigger keys. Tap a key to move or remove it, ADD KEYS for more.";
                 return;
             }
             string what = selectedStick ? "Movement control" : selected != null ? selected.Role.Name : null;
@@ -1438,6 +1498,8 @@ namespace IOSPort
             remapPanel.SetAsLastSibling();
             rolePicker.SetAsLastSibling();
             stickMenu.SetAsLastSibling();
+            barMenu.SetAsLastSibling();
+            keyPicker.SetAsLastSibling();
         }
 
         // MENU (with INV) is how remap mode is reached in game, so the last one stays.
@@ -1793,10 +1855,175 @@ namespace IOSPort
             Anchor((RectTransform)NewText(back, "MOVE BACK", 24).transform, Vector2.zero, Vector2.one);
             panelButtons.Add((back, () =>
             {
-                if (selectedStick || selectedBar)
+                if (selectedStick)
                     MoveBack(null);
             }));
             stickMenu.gameObject.SetActive(false);
+            BuildBarMenu();
+            BuildKeyPicker();
+        }
+
+        // The key bar's menu: move the picked key along or remove it, add keys, MOVE BACK. It sits below the bar's
+        // default spot, so the bar stays in view.
+        void BuildBarMenu()
+        {
+            barMenu = NewRect("key bar menu", hud);
+            Anchor(barMenu, new Vector2(0.2f, 0.61f), new Vector2(0.72f, 0.73f));
+            var bg = barMenu.gameObject.AddComponent<Image>();
+            bg.sprite = panelSprite;
+            bg.type = Image.Type.Sliced;
+            bg.color = new Color(0f, 0f, 0f, 0.8f);
+            barMenu.gameObject.AddComponent<CanvasGroup>().ignoreParentGroups = true;
+            var cells = new (string label, bool keyOnly, Action onTap)[]
+            {
+                ("< MOVE", true, () => MoveKey(-1)),
+                ("MOVE >", true, () => MoveKey(1)),
+                ("REMOVE", true, RemoveKey),
+                ("ADD KEYS", false, OpenKeyPicker),
+                ("MOVE BACK", false, () => MoveBack(null)),
+            };
+            for (int i = 0; i < cells.Length; i++)
+            {
+                var b = NewRect(cells[i].label, barMenu);
+                var img = b.gameObject.AddComponent<Image>();
+                img.sprite = panelSprite;
+                img.type = Image.Type.Sliced;
+                img.color = new Color(1f, 1f, 1f, 0.08f);
+                Anchor((RectTransform)NewText(b, cells[i].label, 24).transform, new Vector2(0.03f, 0f), new Vector2(0.97f, 1f));
+                barMenuCells.Add((b, cells[i].keyOnly));
+                var onTap = cells[i].onTap;
+                panelButtons.Add((b, () =>
+                {
+                    if (!selectedBar)
+                        return;
+                    hintSet = false;
+                    onTap();
+                    if (!hintSet)
+                        UpdateRemapHint();
+                }));
+            }
+            barMenu.gameObject.SetActive(false);
+        }
+
+        // MOVE and REMOVE only with a key picked; the cells shown share the menu's width.
+        void OpenBarMenu()
+        {
+            var shown = barMenuCells.FindAll(c => !c.keyOnly || selectedKey >= 0);
+            foreach (var (cell, keyOnly) in barMenuCells)
+                cell.gameObject.SetActive(!keyOnly || selectedKey >= 0);
+            for (int i = 0; i < shown.Count; i++)
+                Anchor(shown[i].cell, new Vector2(i / (float)shown.Count + 0.01f, 0.1f), new Vector2((i + 1) / (float)shown.Count - 0.01f, 0.9f));
+            barMenu.gameObject.SetActive(true);
+        }
+
+        void MoveKey(int step)
+        {
+            int to = selectedKey + step;
+            if (selectedKey < 0 || to < 0 || to >= barKeys.Count)
+                return;
+            (barKeys[selectedKey], barKeys[to]) = (barKeys[to], barKeys[selectedKey]);
+            selectedKey = to;
+            BarKeysChanged();
+        }
+
+        void RemoveKey()
+        {
+            if (selectedKey < 0)
+                return;
+            remapHint.text = VirtualKeys.Label(barKeys[selectedKey]) + " removed. ADD KEYS can put it back.";
+            hintSet = true;
+            barKeys.RemoveAt(selectedKey);
+            selectedKey = -1;
+            BarKeysChanged();
+            OpenBarMenu();
+        }
+
+        // Every key the bar can have, lit when it's on the bar; a tap puts it on (after the picked key, or at the
+        // end) or takes it off.
+        void BuildKeyPicker()
+        {
+            // Clear of the notch on either side.
+            keyPicker = NewRect("key picker", hud);
+            Anchor(keyPicker, new Vector2(0.08f, 0.03f), new Vector2(0.92f, 0.97f));
+            var bg = keyPicker.gameObject.AddComponent<Image>();
+            bg.sprite = panelSprite;
+            bg.type = Image.Type.Sliced;
+            bg.color = new Color(0f, 0f, 0f, 0.97f);
+            keyPicker.gameObject.AddComponent<CanvasGroup>().ignoreParentGroups = true;
+            var title = NewText(keyPicker, "Tap keys to put them on the key bar or take them off", 30);
+            Anchor((RectTransform)title.transform, new Vector2(0.03f, 0.89f), new Vector2(0.8f, 0.98f));
+
+            var done = NewRect("done", keyPicker);
+            Anchor(done, new Vector2(0.82f, 0.89f), new Vector2(0.98f, 0.98f));
+            var doneImg = done.gameObject.AddComponent<Image>();
+            doneImg.sprite = panelSprite;
+            doneImg.type = Image.Type.Sliced;
+            doneImg.color = new Color(1f, 1f, 1f, 0.25f);
+            Anchor((RectTransform)NewText(done, "DONE", 28).transform, Vector2.zero, Vector2.one);
+            panelButtons.Add((done, () =>
+            {
+                keyPicker.gameObject.SetActive(false);
+                OpenBarMenu();
+                UpdateRemapHint();
+            }));
+
+            const int cols = 13;
+            var choices = VirtualKeys.Choices;
+            int rows = (choices.Length + cols - 1) / cols;
+            const float gridTop = 0.87f, gridBottom = 0.03f;
+            float rowH = (gridTop - gridBottom) / rows;
+            for (int i = 0; i < choices.Length; i++)
+            {
+                var (key, label, _, _) = choices[i];
+                float x0 = 0.01f + (i % cols) * (0.98f / cols), y1 = gridTop - (i / cols) * rowH;
+                var cell = NewRect(label, keyPicker);
+                Anchor(cell, new Vector2(x0 + 0.004f, y1 - rowH + 0.008f), new Vector2(x0 + 0.98f / cols - 0.004f, y1 - 0.008f));
+                var img = cell.gameObject.AddComponent<Image>();
+                img.sprite = panelSprite;
+                img.type = Image.Type.Sliced;
+                var text = NewText(cell, label, 30);
+                text.resizeTextForBestFit = true;
+                text.resizeTextMinSize = 10;
+                text.resizeTextMaxSize = 30;
+                Anchor((RectTransform)text.transform, new Vector2(0.06f, 0f), new Vector2(0.94f, 1f));
+                keyPickerCells.Add((img, key));
+                panelButtons.Add((cell, () => ToggleKey(key)));
+            }
+            keyPicker.gameObject.SetActive(false);
+        }
+
+        void OpenKeyPicker()
+        {
+            barMenu.gameObject.SetActive(false);
+            keyPicker.gameObject.SetActive(true);
+            RefreshKeyPicker();
+            remapHint.text = "Tap keys to add or remove them, then DONE.";
+            hintSet = true;
+        }
+
+        void ToggleKey(KeyCode key)
+        {
+            int at = barKeys.IndexOf(key);
+            if (at >= 0)
+            {
+                barKeys.RemoveAt(at);
+                if (selectedKey == at)
+                    selectedKey = -1;
+                else if (selectedKey > at)
+                    selectedKey--;
+            }
+            else if (selectedKey >= 0)
+                barKeys.Insert(++selectedKey, key);
+            else
+                barKeys.Add(key);
+            BarKeysChanged();
+            RefreshKeyPicker();
+        }
+
+        void RefreshKeyPicker()
+        {
+            foreach (var (image, key) in keyPickerCells)
+                image.color = barKeys.Contains(key) ? new Color(1f, 0.82f, 0.4f, 0.45f) : new Color(1f, 1f, 1f, 0.08f);
         }
 
         void OpenRolePicker()
@@ -1902,6 +2129,9 @@ namespace IOSPort
             huds.Clear();
             layout.items = defaults.items;
             layout.fnAdded = defaults.fnAdded;
+            layout.keys = defaults.keys;
+            layout.keysSet = defaults.keysSet;
+            LoadBarKeys();
             ApplyHudLayout();
             stickItem = layout.items.Find(i => i.id == "stick");
             if (fkeys != null)
@@ -1912,6 +2142,8 @@ namespace IOSPort
             KeepRemapUiOnTop();
             selected = null;
             selectedStick = selectedBar = false;
+            selectedKey = -1;
+            barMenu.gameObject.SetActive(false);
             Relayout();
             SaveLayout();
             UpdateRemapHint();

@@ -5,25 +5,32 @@ using UnityEngine.UI;
 
 namespace IOSPort
 {
-    // The F-key bar of the touch controls (mod builds): F1-F12 and a close key, opened and closed by the FN button.
-    // Its width is set in the layout editor by dragging its left or right edge; the keys wrap onto more rows when
-    // it's narrow. The close key always takes the top-right spot. TouchControls owns it and feeds it touches.
+    // The key bar of the touch controls (mod builds): keyboard keys (F1-F12 to start with; the layout editor adds,
+    // removes and reorders them) and a close key, opened and closed by the FN button. Its width is set in the layout
+    // editor by dragging its left or right edge; the keys wrap onto more rows when it's narrow. The close key always
+    // takes the top-right spot. TouchControls owns it and feeds it touches.
     public class FKeyBar
     {
-        public const int Close = 12;
-        const int KeyCount = 13;
-
         public readonly RectTransform Rect;
+        readonly Font font;
+        readonly Sprite panelSprite;
+        readonly Color textColor;
         readonly Image background;
-        readonly Image[] keys = new Image[KeyCount];
+        // The bar's keys, then the close key last.
+        readonly List<Image> keys = new List<Image>();
+        readonly List<Rect> keyRects = new List<Rect>(); // in screen pixels, for hit tests
         readonly Image[] grips = new Image[2];
-        // In screen pixels, for hit tests.
-        readonly Rect[] keyRects = new Rect[KeyCount];
         Rect barRect;
         float keyPixels;
 
+        // Index of the close key (the one after the bar's keys).
+        public int Close => keys.Count - 1;
+
         public FKeyBar(RectTransform parent, Font font, Sprite panelSprite, Color textColor)
         {
+            this.font = font;
+            this.panelSprite = panelSprite;
+            this.textColor = textColor;
             Rect = new GameObject("F-key bar", typeof(RectTransform)).GetComponent<RectTransform>();
             Rect.SetParent(parent, false);
             Rect.anchorMin = Rect.anchorMax = Vector2.zero;
@@ -34,29 +41,6 @@ namespace IOSPort
             background.sprite = panelSprite;
             background.type = Image.Type.Sliced;
             background.raycastTarget = false;
-            for (int i = 0; i < KeyCount; i++)
-            {
-                var key = new GameObject(i == Close ? "close" : "F" + (i + 1), typeof(RectTransform)).GetComponent<RectTransform>();
-                key.SetParent(Rect, false);
-                key.anchorMin = key.anchorMax = key.pivot = Vector2.zero;
-                keys[i] = key.gameObject.AddComponent<Image>();
-                keys[i].sprite = panelSprite;
-                keys[i].type = Image.Type.Sliced;
-                keys[i].raycastTarget = false;
-                var text = new GameObject("label", typeof(RectTransform)).AddComponent<Text>();
-                text.rectTransform.SetParent(key, false);
-                text.rectTransform.anchorMin = Vector2.zero;
-                text.rectTransform.anchorMax = Vector2.one;
-                text.rectTransform.offsetMin = text.rectTransform.offsetMax = Vector2.zero;
-                text.font = font;
-                text.text = i == Close ? "X" : "F" + (i + 1);
-                text.alignment = TextAnchor.MiddleCenter;
-                text.resizeTextForBestFit = true;
-                text.resizeTextMinSize = 8;
-                text.resizeTextMaxSize = 40;
-                text.color = textColor;
-                text.raycastTarget = false;
-            }
             // Edge handles, shown in the layout editor.
             for (int i = 0; i < 2; i++)
             {
@@ -68,6 +52,44 @@ namespace IOSPort
                 grips[i].type = Image.Type.Sliced;
                 grips[i].raycastTarget = false;
             }
+            SetKeys(new KeyCode[0]);
+        }
+
+        // Rebuilds the keys; Place puts them where they go.
+        public void SetKeys(IList<KeyCode> codes)
+        {
+            foreach (var k in keys)
+                UnityEngine.Object.Destroy(k.gameObject);
+            keys.Clear();
+            keyRects.Clear();
+            for (int i = 0; i <= codes.Count; i++)
+            {
+                bool close = i == codes.Count;
+                var key = new GameObject(close ? "close" : codes[i].ToString(), typeof(RectTransform)).GetComponent<RectTransform>();
+                key.SetParent(Rect, false);
+                key.anchorMin = key.anchorMax = key.pivot = Vector2.zero;
+                var image = key.gameObject.AddComponent<Image>();
+                image.sprite = panelSprite;
+                image.type = Image.Type.Sliced;
+                image.raycastTarget = false;
+                var text = new GameObject("label", typeof(RectTransform)).AddComponent<Text>();
+                text.rectTransform.SetParent(key, false);
+                text.rectTransform.anchorMin = Vector2.zero;
+                text.rectTransform.anchorMax = Vector2.one;
+                text.rectTransform.offsetMin = text.rectTransform.offsetMax = Vector2.zero;
+                text.font = font;
+                text.text = close ? "X" : VirtualKeys.Label(codes[i]);
+                text.alignment = TextAnchor.MiddleCenter;
+                text.resizeTextForBestFit = true;
+                text.resizeTextMinSize = 8;
+                text.resizeTextMaxSize = 40;
+                text.color = textColor;
+                text.raycastTarget = false;
+                keys.Add(image);
+                keyRects.Add(default);
+            }
+            foreach (var grip in grips)
+                grip.rectTransform.SetAsLastSibling();
         }
 
         // Smallest width that still fits one key, as a fraction of `areaWidth` pixels.
@@ -77,15 +99,16 @@ namespace IOSPort
         public void Place(Vector2 top, float width, float key, float scale)
         {
             keyPixels = key;
+            int count = keys.Count;
             float gap = key * 0.14f, pad = key * 0.22f;
-            int cols = Mathf.Clamp(Mathf.FloorToInt((width - 2f * pad + gap) / (key + gap)), 1, KeyCount);
-            int rows = (KeyCount + cols - 1) / cols;
+            int cols = Mathf.Clamp(Mathf.FloorToInt((width - 2f * pad + gap) / (key + gap)), 1, count);
+            int rows = (count + cols - 1) / cols;
             float height = rows * key + (rows - 1) * gap + 2f * pad;
             Rect.sizeDelta = new Vector2(width, height) / scale;
             Rect.anchoredPosition = top;
             barRect = new Rect(top.x * scale - width * 0.5f, top.y * scale - height, width, height);
 
-            // Keys centred in the bar; the close key in the top-right cell, the F keys in the others in reading order.
+            // Keys centred in the bar; the close key in the top-right cell, the others in reading order.
             float gridWidth = cols * key + (cols - 1) * gap;
             float left = (width - gridWidth) * 0.5f;
             int f = 0;
@@ -113,7 +136,7 @@ namespace IOSPort
         public int KeyAt(Vector2 point)
         {
             float slack = keyPixels * 0.07f;
-            for (int i = 0; i < KeyCount; i++)
+            for (int i = 0; i < keyRects.Count; i++)
             {
                 var r = keyRects[i];
                 if (point.x >= r.xMin - slack && point.x <= r.xMax + slack && point.y >= r.yMin - slack && point.y <= r.yMax + slack)
@@ -138,13 +161,15 @@ namespace IOSPort
             return 0;
         }
 
-        public void Style(bool editing, bool selected, Func<int, bool> pressed)
+        // selectedKey: the key picked in the layout editor, lit like a selected button (-1 for none).
+        public void Style(bool editing, bool selected, int selectedKey, Func<int, bool> pressed)
         {
             background.color = selected ? new Color(1f, 0.82f, 0.4f, 0.35f) : new Color(0f, 0f, 0f, 0.55f);
-            for (int i = 0; i < KeyCount; i++)
+            for (int i = 0; i < keys.Count; i++)
             {
                 bool down = !editing && pressed(i);
-                keys[i].color = down ? new Color(1f, 1f, 1f, 0.55f) : new Color(1f, 1f, 1f, i == Close ? 0.24f : 0.16f);
+                keys[i].color = editing && i == selectedKey ? new Color(1f, 0.82f, 0.4f, 0.7f)
+                    : down ? new Color(1f, 1f, 1f, 0.55f) : new Color(1f, 1f, 1f, i == Close ? 0.24f : 0.16f);
                 keys[i].rectTransform.localScale = Vector3.one * (down ? 0.92f : 1f);
             }
             foreach (var grip in grips)
