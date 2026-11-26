@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Compiles Unity's exported Xcode project into an unsigned IPA for Sideloadly (which signs it).
+# Compiles Unity's exported Xcode project into an IPA for a signing tool like Sideloadly or Sideport (which signs it).
 # Usage: make_ipa.sh <xcode project dir> <derived data dir> <output.ipa>
 set -euo pipefail
 
@@ -29,6 +29,10 @@ APP=$(find "$DERIVED/Build/Products" -maxdepth 2 -name "*.app" -type d | head -1
 rm -rf "$STAGE" && mkdir -p "$STAGE/Payload"
 # Moved, not copied: the app is about 2 GB and the derived data is deleted after this anyway.
 mv "$APP" "$STAGE/Payload/"
+# The executable carries the entitlements it asks for (tools/entitlements.plist); the signing tool keeps them and
+# enables what they need on the app ID. Ad-hoc only: the tool signs it for real.
+EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$STAGE/Payload/${APP:t}/Info.plist")
+codesign -f -s - --entitlements "${0:A:h}/entitlements.plist" "$STAGE/Payload/${APP:t}/$EXE"
 rm -f "$OUT"
 (cd "$STAGE" && zip -qry "$OUT" Payload)
 rm -rf "$STAGE"
