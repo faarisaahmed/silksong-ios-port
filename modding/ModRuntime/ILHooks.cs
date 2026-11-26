@@ -340,6 +340,8 @@ namespace IOSPort.Mods
                 body.Variables.Add(nv);
             }
             var instructions = new Dictionary<Instruction, Instruction>();
+            var invokers = new Dictionary<Instruction, MethodDefinition>();
+            Instruction previous = null;
             foreach (var i in source.Instructions)
             {
                 var ni = Instruction.Create(OpCodes.Nop);
@@ -347,10 +349,19 @@ namespace IOSPort.Mods
                 ni.Operand = i.Operand;
                 instructions[i] = ni;
                 body.Instructions.Add(ni);
+                var invoker = DelegateInvoker(i, previous, type, module);
+                if (invoker != null)
+                    invokers[ni] = invoker;
+                previous = i;
             }
             Instruction Map(Instruction i) => i == null ? null : instructions[i];
             foreach (var ni in body.Instructions)
             {
+                if (invokers.TryGetValue(ni, out var invoker))
+                {
+                    ni.Operand = invoker;
+                    continue;
+                }
                 switch (ni.Operand)
                 {
                     case Instruction target: ni.Operand = Map(target); break;
@@ -382,6 +393,49 @@ namespace IOSPort.Mods
             assembly.Write(stream);
             var loaded = Assembly.Load(stream.ToArray());
             return loaded.GetType("IOSPortIL.Hook").GetMethod("Run", BindingFlags.Static | BindingFlags.Public);
+        }
+
+        // EmitDelegate calls a delegate that takes arguments through MonoMod's FastDelegateInvokers.Invoke<...>(args...,
+        // del), which declares del as its own delegate type while the one passed is the mod's (a System.Func, say).
+        // The JIT on PC doesn't mind; HybridCLR throws ExecutionEngineException. The call goes to a helper in the new
+        // assembly instead that invokes the mod's delegate type, which the instruction before (InnerBag<T>.Get) names.
+        static MethodDefinition DelegateInvoker(Instruction call, Instruction previous, TypeDefinition hookType, ModuleDefinition module)
+        {
+            if (call.OpCode != OpCodes.Call || !(call.Operand is GenericInstanceMethod invoke) || invoke.Name != "Invoke"
+                || invoke.DeclaringType.FullName != "MonoMod.Cil.RuntimeILReferenceBag/FastDelegateInvokers")
+                return null;
+            if (previous?.Operand is not MethodReference get || get.Name != "Get" || !(get.DeclaringType is GenericInstanceType bag)
+                || bag.ElementType.FullName != "MonoMod.Cil.RuntimeILReferenceBag/InnerBag`1")
+                return null;
+
+            var delegateType = module.ImportReference(bag.GenericArguments[0]);
+            var invokeDef = delegateType.Resolve()?.Methods.FirstOrDefault(m => m.Name == "Invoke");
+            if (invokeDef == null)
+                return null;
+            var instance = delegateType as GenericInstanceType;
+            TypeReference Close(TypeReference t) =>
+                t is GenericParameter gp && gp.Type == GenericParameterType.Type && instance != null ? instance.GenericArguments[gp.Position] : t;
+            if (invokeDef.Parameters.Any(p => p.ParameterType.ContainsGenericParameter && !(p.ParameterType is GenericParameter))
+                || invokeDef.ReturnType.ContainsGenericParameter && !(invokeDef.ReturnType is GenericParameter))
+                return null;
+
+            var target = new MethodReference("Invoke", invokeDef.ReturnType, delegateType) { HasThis = true };
+            foreach (var p in invokeDef.Parameters)
+                target.Parameters.Add(new ParameterDefinition(p.ParameterType));
+
+            var helper = new MethodDefinition("Invoke" + hookType.Methods.Count, MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.ImportReference(Close(invokeDef.ReturnType)));
+            foreach (var p in invokeDef.Parameters)
+                helper.Parameters.Add(new ParameterDefinition(module.ImportReference(Close(p.ParameterType))));
+            helper.Parameters.Add(new ParameterDefinition(delegateType));
+            var il = helper.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg, helper.Parameters[invokeDef.Parameters.Count]);
+            for (int a = 0; a < invokeDef.Parameters.Count; a++)
+                il.Emit(OpCodes.Ldarg, helper.Parameters[a]);
+            il.Emit(OpCodes.Callvirt, module.ImportReference(target));
+            il.Emit(OpCodes.Ret);
+            hookType.Methods.Add(helper);
+            return helper;
         }
     }
 }
