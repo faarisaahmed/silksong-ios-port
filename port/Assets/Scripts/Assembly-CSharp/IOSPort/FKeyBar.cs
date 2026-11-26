@@ -5,7 +5,7 @@ using UnityEngine.UI;
 
 namespace IOSPort
 {
-    // The key bar of the touch controls (mod builds): keyboard keys (F1-F12 to start with; the layout editor adds,
+    // The key bar of the touch controls (mod builds): keyboard keys (F1-F12 and ESC to start with; the layout editor adds,
     // removes and reorders them) and a close key, opened and closed by the FN button. Its width is set in the layout
     // editor by dragging its left or right edge; the keys wrap onto more rows when it's narrow. The close key always
     // takes the top-right spot. TouchControls owns it and feeds it touches.

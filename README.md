@@ -260,7 +260,7 @@ The host's game is the server, so the others drop out when the host quits. Addon
 - Automatic save backups in `SaveBackups/`, one file per save slot each time it changes (`Save 1 - 2026-11-04 19.30.dat`, the newest 15 kept), and an **Export saves** button that zips your saves to share or keep in iCloud.
 - **Import saves** (title screen settings panel) takes a zip from Export saves, or `user1.dat` to `user4.dat` from a PC or another phone. `userN.dat` and a backup (`Save N - <date>.dat`) go into slot N, a `.dat` with any other name goes into the first empty slot. Whatever was in those slots is backed up to `SaveBackups/` first.
 - Saves and mod files visible in the Files app.
-- Builds with mods get an FN button with a bar of keys for mod menus (F1-F12 to start, more can be added), and mod loader IPAs a MODS screen on the title screen (see [Mod loader IPA](#mod-loader-ipa)).
+- Builds with mods get an FN button with a bar of keys for mod menus (F1-F12 and ESC to start, more can be added), and mod loader IPAs a MODS screen on the title screen (see [Mod loader IPA](#mod-loader-ipa)).
 - Runs at the screen's refresh rate instead of iOS's default 30 fps cap.
 
 ## Freeing up space

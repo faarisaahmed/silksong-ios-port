@@ -22,7 +22,7 @@ namespace IOSPort
     //    one for all of it at first, which the action menu can split into the masks, the spool and the rosary/shard
     //    counters. The layout is saved in PlayerPrefs.
     //  - Builds with mods also get FN, which opens a bar of keyboard keys for mod menus (FKeyBar, VirtualKeys):
-    //    F1-F12 at first. The bar stays up until FN or its X is tapped. In remap mode it can be moved, and its
+    //    F1-F12 and ESC at first. The bar stays up until FN or its X is tapped. In remap mode it can be moved, and its
     //    edges dragged to make it narrower (the keys wrap onto more rows) or wider; tapping it opens its menu,
     //    where keys are added (any letter, number or common key), removed and moved along.
     // Art: button icons from the Silksong mobile HUD (Resources/IOSPortHud).
@@ -279,10 +279,22 @@ namespace IOSPort
             l.keys = new List<string>();
             for (int i = 0; i < 12; i++)
                 l.keys.Add((KeyCode.F1 + i).ToString());
+            l.keys.Add(KeyCode.Escape.ToString());
             l.keysSet = true;
         }
 
-        // FN left of MAP; its bar across the top, F1-F12 in one row.
+        // Bars saved with the old default (F1-F12 only) get ESC at the end too.
+        static void AddEscToOldDefault(Layout l)
+        {
+            if (l.keys == null || l.keys.Count != 12)
+                return;
+            for (int i = 0; i < 12; i++)
+                if (l.keys[i] != (KeyCode.F1 + i).ToString())
+                    return;
+            l.keys.Add(KeyCode.Escape.ToString());
+        }
+
+        // FN left of MAP; its bar across the top, its keys in one row.
         static void AddFnItems(Layout l)
         {
             if (!l.items.Exists(i => i.role == FnRole))
@@ -441,6 +453,7 @@ namespace IOSPort
         {
             if (!layout.keysSet)
                 SetDefaultKeys(layout);
+            AddEscToOldDefault(layout);
             barKeys.Clear();
             foreach (var name in layout.keys)
                 if (Enum.TryParse(name, out KeyCode key) && key != KeyCode.None && !barKeys.Contains(key))
