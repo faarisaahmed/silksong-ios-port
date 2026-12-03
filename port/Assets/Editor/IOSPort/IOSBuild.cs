@@ -116,7 +116,7 @@ namespace IOSPort
             PlayerSettings.usePlayerLog = Simulator;
 
             SetAppIcon();
-            // Plain black launch screen; IOSPort.StartupSplash fades the FaarisPorts loading screen in from it.
+            // Unity's own launch screen, replaced with the FaarisPorts loading screen after the build (SetLaunchScreen).
             PlayerSettings.iOS.SetiPhoneLaunchScreenType(iOSLaunchScreenType.ImageAndBackgroundRelative);
             PlayerSettings.iOS.SetLaunchScreenImage(null, iOSLaunchScreenImageType.iPhoneLandscapeImage);
             PlayerSettings.iOS.SetLaunchScreenImage(null, iOSLaunchScreenImageType.iPhonePortraitImage);
@@ -178,6 +178,8 @@ namespace IOSPort
             plist.root.SetBoolean("UIRequiresFullScreen", true);
             // Multiplayer mods talk to other phones and PCs on the same Wi-Fi; iOS asks once.
             plist.root.SetString("NSLocalNetworkUsageDescription", "Multiplayer mods use the local network to play with people on the same Wi-Fi.");
+            // A new build number each build: iOS keeps showing a cached copy of the launch screen until it changes.
+            plist.root.SetString("CFBundleVersion", DateTime.UtcNow.ToString("yyyyMMddHHmm"));
             plist.WriteToFile(plistPath);
 
             // Plugins/iOS/Rumble.mm.
@@ -187,6 +189,7 @@ namespace IOSPort
             string framework = project.GetUnityFrameworkTargetGuid();
             project.AddFrameworkToProject(framework, "CoreHaptics.framework", false);
             project.AddFrameworkToProject(framework, "GameController.framework", false);
+            SetLaunchScreen(path, project);
             project.WriteToFile(projectPath);
 
             // The game's V-Sync On and Frame Rate Cap Off both mean "no cap" (-1), which iOS turns into 30 fps.
@@ -203,5 +206,57 @@ namespace IOSPort
                 File.WriteAllText(renderingPath, rendering.Replace(from, to));
             }
         }
+
+        // The FaarisPorts loading screen as the iOS launch screen, laid out like IOSPort.StartupSplash (filling the
+        // screen, raised 5%). The game and the mods start before the app finishes launching, so this is what shows
+        // while they load (seconds with heavy mods), and StartupSplash carries on from it on Unity's first frame.
+        static void SetLaunchScreen(string path, PBXProject project)
+        {
+            File.Copy(Path.Combine(Application.dataPath, "Resources/IOSPortSplash/Splash.png"), Path.Combine(path, "IOSPortSplash.png"), true);
+            if (!project.ContainsFileByProjectPath("IOSPortSplash.png"))
+                project.AddFileToBuild(project.GetUnityMainTargetGuid(), project.AddFile("IOSPortSplash.png", "IOSPortSplash.png"));
+            foreach (string name in new[] { "LaunchScreen-iPhone.storyboard", "LaunchScreen-iPad.storyboard" })
+            {
+                string storyboard = Path.Combine(path, name);
+                if (!File.Exists(storyboard))
+                    Fail("Unity didn't write " + storyboard);
+                File.WriteAllText(storyboard, LaunchStoryboard);
+            }
+        }
+
+        const string LaunchStoryboard = @"<?xml version=""1.0"" encoding=""UTF-8""?>
+<document type=""com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB"" version=""3.0"" toolsVersion=""22155"" targetRuntime=""iOS.CocoaTouch"" propertyAccessControl=""none"" useAutolayout=""YES"" launchScreen=""YES"" useTraitCollections=""YES"" useSafeAreas=""YES"" colorMatched=""YES"" initialViewController=""vc"">
+    <dependencies>
+        <plugIn identifier=""com.apple.InterfaceBuilder.IBCocoaTouchPlugin"" version=""22131""/>
+        <capability name=""documents saved in the Xcode 8 format"" minToolsVersion=""8.0""/>
+    </dependencies>
+    <scenes>
+        <scene sceneID=""scene"">
+            <objects>
+                <viewController id=""vc"" sceneMemberID=""viewController"">
+                    <view key=""view"" contentMode=""scaleToFill"" id=""root"">
+                        <rect key=""frame"" x=""0.0"" y=""0.0"" width=""852"" height=""393""/>
+                        <autoresizingMask key=""autoresizingMask"" widthSizable=""YES"" heightSizable=""YES""/>
+                        <subviews>
+                            <imageView userInteractionEnabled=""NO"" contentMode=""scaleAspectFill"" image=""IOSPortSplash.png"" translatesAutoresizingMaskIntoConstraints=""NO"" id=""img""/>
+                        </subviews>
+                        <color key=""backgroundColor"" red=""0.0"" green=""0.0"" blue=""0.0"" alpha=""1"" colorSpace=""custom"" customColorSpace=""sRGB""/>
+                        <constraints>
+                            <constraint firstItem=""img"" firstAttribute=""leading"" secondItem=""root"" secondAttribute=""leading"" id=""c1""/>
+                            <constraint firstItem=""img"" firstAttribute=""trailing"" secondItem=""root"" secondAttribute=""trailing"" id=""c2""/>
+                            <constraint firstItem=""img"" firstAttribute=""height"" secondItem=""root"" secondAttribute=""height"" id=""c3""/>
+                            <constraint firstItem=""img"" firstAttribute=""bottom"" secondItem=""root"" secondAttribute=""bottom"" multiplier=""0.95"" id=""c4""/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier=""IBFirstResponder"" id=""fr"" sceneMemberID=""firstResponder""/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name=""IOSPortSplash.png"" width=""2340"" height=""1080""/>
+    </resources>
+</document>
+";
     }
 }

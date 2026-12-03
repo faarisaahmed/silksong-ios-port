@@ -4,14 +4,13 @@ using UnityEngine.UI;
 
 namespace IOSPort
 {
-    // FaarisPorts loading screen. iOS shows a black launch screen while the app starts; from Unity's first
-    // frame this fades the image in quickly, zooms it in slowly while the game loads, and fades it out once
-    // the game is ready (the Team Cherry intro starting, the first-run language select, or the title menu).
+    // FaarisPorts loading screen. iOS shows the same picture as the launch screen while the app starts (IOSBuild);
+    // from Unity's first frame this carries on from it, zooms it in slowly while the game loads, and fades it out
+    // once the game is ready (the Team Cherry intro starting, the first-run language select, or the title menu).
     public class StartupSplash : MonoBehaviour
     {
-        const float FadeInSeconds = 0.35f;
         const float FadeOutSeconds = 0.6f;
-        const float MinSeconds = 1.5f;        // shown at least this long, so the fade-in never gets cut off
+        const float MinSeconds = 1.5f;        // shown at least this long
         const float ZoomPerSecond = 0.02f;    // slow push-in: about 10% bigger after 5 seconds
         const float TimeoutSeconds = 60f;
 
@@ -49,7 +48,6 @@ namespace IOSPort
             var image = new GameObject("Image", typeof(RectTransform)).AddComponent<RawImage>();
             image.transform.SetParent(go.transform, false);
             image.texture = texture;
-            image.color = new Color(1f, 1f, 1f, 0f);
             Stretch(image.rectTransform);
             // Raised 5% (the picture's bottom edge is black, like the background), and zoomed in around the label
             // rather than the centre, so "FaarisPorts" stays clear of the screen's rounded bottom edge.
@@ -74,7 +72,6 @@ namespace IOSPort
             if (shownAt < 0f)
                 shownAt = Time.unscaledTime;
             float shown = Time.unscaledTime - shownAt;
-            image.color = new Color(1f, 1f, 1f, Mathf.SmoothStep(0f, 1f, shown / FadeInSeconds));
             image.rectTransform.localScale = Vector3.one * (1f + ZoomPerSecond * shown);
 
             if (fadeStart < 0f)
