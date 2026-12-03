@@ -207,6 +207,7 @@ static class Prepare
                 report.Warn(mod.Name, $"AccessTools.FieldRefAccess for {u} can't be pre-built; it will fail on iOS");
             int fixedLocations = ModRewrites.PatchMod(mod.Assembly);
             ModRewrites.RedirectKeys(mod.Assembly.MainModule);
+            ModRewrites.SkipHeapPrewarms(mod.Assembly.MainModule);
             if (mod.Name == "com.github.MonoDetour")
                 Rewrites.PatchMonoDetour(mod.Assembly, runtime.MainModule);
             string target = Path.Combine(assetsOut, "Plugins", mod.Name + ".dll");

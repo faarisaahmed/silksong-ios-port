@@ -259,6 +259,30 @@ namespace IOSPort.Mods
             return count;
         }
 
+        // Mods that grow the managed heap ahead of time by allocating a big array and dropping it (Stitchwork: a few
+        // hundred MB, against GC stutter on PC). IL2CPP keeps that memory rather than handing it back to iOS, which then
+        // closes the game sooner when memory runs short, so these methods return straight away.
+        static readonly string[] HeapPrewarms = { "Stitchwork.Util.GCUtil::PrewarmHeap" };
+
+        public static int SkipHeapPrewarms(ModuleDefinition module)
+        {
+            int count = 0;
+            foreach (var type in module.GetTypes())
+            {
+                foreach (var method in type.Methods.Where(m => m.HasBody && m.ReturnType.MetadataType == MetadataType.Void))
+                {
+                    if (!HeapPrewarms.Contains(type.FullName + "::" + method.Name))
+                        continue;
+                    method.Body.Instructions.Clear();
+                    method.Body.ExceptionHandlers.Clear();
+                    method.Body.Variables.Clear();
+                    method.Body.GetILProcessor().Emit(OpCodes.Ret);
+                    count++;
+                }
+            }
+            return count;
+        }
+
         static AssemblyNameReference Reference(ModuleDefinition module, string name)
         {
             var existing = module.AssemblyReferences.FirstOrDefault(r => r.Name == name);

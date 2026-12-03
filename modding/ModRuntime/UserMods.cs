@@ -20,7 +20,7 @@ namespace IOSPort.Mods
         const string FlagFile = "iosport/mod-loader.txt";
         const string AotFolder = "iosport/aot";
         // Bump when ModRewrites changes, so cached copies get redone.
-        const string RewriteVersion = "3";
+        const string RewriteVersion = "4";
 
         public sealed class Mod
         {
@@ -248,6 +248,8 @@ namespace IOSPort.Mods
             int keys = ModRewrites.RedirectKeys(definition.MainModule);
             ModRewrites.RedirectResources(definition.MainModule);
             ModRewrites.RedirectAssemblyLoads(definition.MainModule);
+            if (ModRewrites.SkipHeapPrewarms(definition.MainModule) > 0)
+                log.LogInfo(mod.File + ": skips its heap prewarm on iPhone (memory iOS wouldn't get back)");
             foreach (var u in unresolved)
                 log.LogWarning(mod.File + ": AccessTools.FieldRefAccess for " + u + " can't work on iPhone");
             if (fieldRefs + fixes + keys > 0)
