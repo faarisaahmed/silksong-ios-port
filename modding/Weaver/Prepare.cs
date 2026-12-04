@@ -209,6 +209,7 @@ static class Prepare
             ModRewrites.RedirectKeys(mod.Assembly.MainModule);
             ModRewrites.SkipMethods(mod.Assembly.MainModule);
             ModRewrites.FixMonoModCreateDelegate(mod.Assembly.MainModule);
+            ModRewrites.FixAssetHelper(mod.Assembly.MainModule);
             if (mod.Name == "com.github.MonoDetour")
                 Rewrites.PatchMonoDetour(mod.Assembly, runtime.MainModule);
             string target = Path.Combine(assetsOut, "Plugins", mod.Name + ".dll");

@@ -333,6 +333,86 @@ namespace IOSPort.Mods
             return true;
         }
 
+        // AssetHelper finds the game's bundle files by their PC names, which the iPhone build doesn't use; its name and
+        // path handling goes to IOSPort.Mods.AssetHelperBundles instead:
+        //   AssetPaths.OSFolderName          -> "iOS" (the bundle folder is aa/iOS)
+        //   AddressablesData.TryStrip        -> AssetHelperBundles.TryStrip (catalog key to name)
+        //   AddressablesData.ToBundleKey, CustomCatalogBuilder.TryDeclareBundleDep: the name passed in is normalised first
+        //   Path.Combine                     -> AssetHelperBundles.Combine (a name under the bundle folder opens the iPhone file)
+        public static bool FixAssetHelper(ModuleDefinition module)
+        {
+            var paths = module.GetType("Silksong.AssetHelper.Core.AssetPaths");
+            var data = module.GetType("Silksong.AssetHelper.Core.AddressablesData");
+            if (paths == null || data == null)
+                return false;
+            var bundles = new TypeReference("IOSPort.Mods", "AssetHelperBundles", module, Reference(module, "IOSPort.ModRuntime"));
+            var str = module.TypeSystem.String;
+
+            var osFolder = paths.Methods.FirstOrDefault(m => m.Name == "get_OSFolderName");
+            if (osFolder != null)
+            {
+                ClearBody(osFolder);
+                var il = osFolder.Body.GetILProcessor();
+                il.Emit(OpCodes.Ldstr, "iOS");
+                il.Emit(OpCodes.Ret);
+            }
+
+            var tryStrip = data.Methods.FirstOrDefault(m => m.Name == "TryStrip" && m.Parameters.Count == 2);
+            if (tryStrip != null)
+            {
+                var target = new MethodReference("TryStrip", module.TypeSystem.Boolean, bundles);
+                target.Parameters.Add(new ParameterDefinition(str));
+                target.Parameters.Add(new ParameterDefinition(new ByReferenceType(str)));
+                ClearBody(tryStrip);
+                var il = tryStrip.Body.GetILProcessor();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, target);
+                il.Emit(OpCodes.Ret);
+            }
+
+            var normalize = new MethodReference("Normalize", str, bundles);
+            normalize.Parameters.Add(new ParameterDefinition(str));
+            var builder = module.GetType("Silksong.AssetHelper.Plugin.CustomCatalogBuilder");
+            foreach (var method in new[]
+            {
+                data.Methods.FirstOrDefault(m => m.Name == "ToBundleKey" && m.Parameters.Count == 1),
+                builder?.Methods.FirstOrDefault(m => m.Name == "TryDeclareBundleDep" && m.Parameters.Count == 2),
+            })
+            {
+                if (method == null)
+                    continue;
+                var il = method.Body.GetILProcessor();
+                var first = method.Body.Instructions[0];
+                var name = method.Parameters[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg, name));
+                il.InsertBefore(first, il.Create(OpCodes.Call, normalize));
+                il.InsertBefore(first, il.Create(OpCodes.Starg, name));
+            }
+
+            foreach (var type in module.GetTypes())
+                foreach (var method in type.Methods.Where(m => m.HasBody))
+                    foreach (var ins in method.Body.Instructions)
+                    {
+                        if (ins.OpCode != OpCodes.Call || !(ins.Operand is MethodReference mr) || mr.DeclaringType.FullName != "System.IO.Path"
+                            || mr.Name != "Combine" || (mr.Parameters.Count != 2 && mr.Parameters.Count != 3)
+                            || mr.Parameters.Any(p => p.ParameterType.FullName != "System.String"))
+                            continue;
+                        var combine = new MethodReference("Combine", str, bundles);
+                        foreach (var p in mr.Parameters)
+                            combine.Parameters.Add(new ParameterDefinition(str));
+                        ins.Operand = combine;
+                    }
+            return true;
+        }
+
+        static void ClearBody(MethodDefinition method)
+        {
+            method.Body.Instructions.Clear();
+            method.Body.ExceptionHandlers.Clear();
+            method.Body.Variables.Clear();
+        }
+
         static AssemblyNameReference Reference(ModuleDefinition module, string name)
         {
             var existing = module.AssemblyReferences.FirstOrDefault(r => r.Name == name);
