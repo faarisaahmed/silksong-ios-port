@@ -290,6 +290,49 @@ namespace IOSPort.Mods
             return count;
         }
 
+        // MonoMod's CreateDelegate(MethodBase, Type, object) builds the delegate from the method's function pointer, which
+        // IL2CPP can't give out (RuntimeMethodHandle.GetFunctionPointer), so a method MonoMod had just generated (Harmony's
+        // FieldRefAccess, for one) couldn't be called. Delegate.CreateDelegate can make the same delegate.
+        public static bool FixMonoModCreateDelegate(ModuleDefinition module)
+        {
+            var extensions = module.GetType("MonoMod.Utils.Extensions");
+            var method = extensions?.Methods.FirstOrDefault(m => m.Name == "CreateDelegate" && m.Parameters.Count == 3
+                && m.Parameters[0].ParameterType.FullName == "System.Reflection.MethodBase");
+            if (method == null)
+                return false;
+            var corlib = module.TypeSystem.CoreLibrary;
+            var typeType = new TypeReference("System", "Type", module, corlib);
+            var methodInfo = new TypeReference("System.Reflection", "MethodInfo", module, corlib);
+            var delegateType = new TypeReference("System", "Delegate", module, corlib);
+            var open = new MethodReference("CreateDelegate", delegateType, delegateType);
+            open.Parameters.Add(new ParameterDefinition(typeType));
+            open.Parameters.Add(new ParameterDefinition(methodInfo));
+            var closed = new MethodReference("CreateDelegate", delegateType, delegateType);
+            closed.Parameters.Add(new ParameterDefinition(typeType));
+            closed.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            closed.Parameters.Add(new ParameterDefinition(methodInfo));
+            var body = method.Body;
+            body.Instructions.Clear();
+            body.ExceptionHandlers.Clear();
+            body.Variables.Clear();
+            var il = body.GetILProcessor();
+            var withTarget = il.Create(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Brtrue_S, withTarget);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, methodInfo);
+            il.Emit(OpCodes.Call, open);
+            il.Emit(OpCodes.Ret);
+            il.Append(withTarget);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, methodInfo);
+            il.Emit(OpCodes.Call, closed);
+            il.Emit(OpCodes.Ret);
+            return true;
+        }
+
         static AssemblyNameReference Reference(ModuleDefinition module, string name)
         {
             var existing = module.AssemblyReferences.FirstOrDefault(r => r.Name == name);

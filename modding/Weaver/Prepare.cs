@@ -204,10 +204,11 @@ static class Prepare
             if (fieldRefs > 0)
                 report.Info(mod.Name, $"pre-built {fieldRefs} AccessTools.FieldRefAccess accessor(s)");
             foreach (var u in unresolvedRefs)
-                report.Warn(mod.Name, $"AccessTools.FieldRefAccess for {u} can't be pre-built; it will fail on iOS");
+                report.Info(mod.Name, $"AccessTools.FieldRefAccess for {u} can't be pre-built; it's generated when first used");
             int fixedLocations = ModRewrites.PatchMod(mod.Assembly);
             ModRewrites.RedirectKeys(mod.Assembly.MainModule);
             ModRewrites.SkipMethods(mod.Assembly.MainModule);
+            ModRewrites.FixMonoModCreateDelegate(mod.Assembly.MainModule);
             if (mod.Name == "com.github.MonoDetour")
                 Rewrites.PatchMonoDetour(mod.Assembly, runtime.MainModule);
             string target = Path.Combine(assetsOut, "Plugins", mod.Name + ".dll");
@@ -247,6 +248,7 @@ static class Prepare
             {
                 using var utils = AssemblyDefinition.ReadAssembly(src, new ReaderParameters { AssemblyResolver = game.Resolver });
                 ModRewrites.SkipMethods(utils.MainModule);
+                ModRewrites.FixMonoModCreateDelegate(utils.MainModule);
                 utils.Write(target);
             }
             else if (core == "BepInEx")
