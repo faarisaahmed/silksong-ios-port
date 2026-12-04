@@ -32,9 +32,9 @@ static class SkinScaler
             var (w, h) = PngSize(job.file);
             if (w <= 0 || h <= 0)
                 return;
-            // Round down so the image never ends up a pixel larger than its slot.
-            int nw = Math.Max(1, (int)Math.Floor(w * job.factor));
-            int nh = Math.Max(1, (int)Math.Floor(h * job.factor));
+            // Rounded to nearest, halves up: the size the sprite's slot in the smaller atlas has (206x197 -> 103x99).
+            int nw = Math.Max(1, (int)Math.Floor(w * job.factor + 0.5));
+            int nh = Math.Max(1, (int)Math.Floor(h * job.factor + 0.5));
             using var p = Process.Start(new ProcessStartInfo("/usr/bin/sips", $"-z {nh} {nw} \"{job.file}\"")
             {
                 RedirectStandardOutput = true,
@@ -45,6 +45,13 @@ static class SkinScaler
                 Interlocked.Increment(ref done);
         });
         return done;
+    }
+
+    // The same table for the phone (IOSPort.Mods.SkinScaling), which shrinks skins added there.
+    public static void WriteFactors(string project, string file)
+    {
+        File.WriteAllLines(file, AtlasFactors(project).OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(f => f.Key + "\t" + f.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     // "<Collection>/<atlasN>" -> iPhone size / original size, for atlases the iPhone build shrinks.

@@ -291,6 +291,7 @@ static class Prepare
         if (libraries != null)
             foreach (var package in included.Where(m => m.Bundled).Select(Package).Distinct())
                 dataFiles += CopyData(Path.Combine(libraries, package), Path.Combine(streamingOut, "core", package), report);
+        SkinScaler.WriteFactors(project, Path.Combine(streamingOut, "iosport", "atlas-scale.txt"));
         File.WriteAllLines(Path.Combine(streamingOut, "iosport", "plugins.txt"),
             included.Where(m => !m.IsPatcher).Select(m => m.Name + "|" + m.RelativePath));
         File.WriteAllText(Path.Combine(streamingOut, "iosport", "build-stamp.txt"), DateTime.UtcNow.ToString("o"));

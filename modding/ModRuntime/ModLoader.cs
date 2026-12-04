@@ -50,6 +50,8 @@ namespace IOSPort.Mods
                 log.LogMessage("BepInEx 5 (iOS " + (UserMods.Enabled ? "mod loader" : "hardcoded mods") + ") - " + Application.productName + " " + Application.version);
 
                 RegisterHooks(bundled);
+                try { SkinScaling.Run(bundled, RootPath, log); }
+                catch (Exception e) { log.LogError("Couldn't shrink the skins' sprites for the iPhone: " + e); }
                 LoadPlugins(bundled);
             }
             catch (Exception e)

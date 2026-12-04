@@ -12,12 +12,14 @@ namespace IOSPort
         const float FadeOutSeconds = 0.6f;
         const float MinSeconds = 1.5f;        // shown at least this long
         const float ZoomPerSecond = 0.02f;    // slow push-in: about 10% bigger after 5 seconds
+        const float MaxZoomStep = 0.05f;
         const float TimeoutSeconds = 60f;
 
         Texture2D texture;
         CanvasGroup group;
-        RawImage image;
+        RectTransform frame;
         float shownAt = -1f;
+        float zoomed;
         float fadeStart = -1f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -45,16 +47,21 @@ namespace IOSPort
             black.color = Color.black;
             Stretch(black.rectTransform);
 
+            // Placed like the launch screen (IOSBuild): the screen's size raised 5% (the picture's bottom edge is black,
+            // like the background), the picture filling it from the centre. The frame is what zooms, around the label
+            // rather than the centre, so "FaarisPorts" stays clear of the screen's rounded bottom edge.
+            var frame = new GameObject("Frame", typeof(RectTransform)).GetComponent<RectTransform>();
+            frame.SetParent(go.transform, false);
+            frame.anchorMin = new Vector2(0f, 0.05f);
+            frame.anchorMax = new Vector2(1f, 1.05f);
+            frame.offsetMin = frame.offsetMax = Vector2.zero;
+            frame.pivot = new Vector2(0.5f, 0.12f);
+            splash.frame = frame;
+
             var image = new GameObject("Image", typeof(RectTransform)).AddComponent<RawImage>();
-            image.transform.SetParent(go.transform, false);
+            image.transform.SetParent(frame, false);
             image.texture = texture;
             Stretch(image.rectTransform);
-            // Raised 5% (the picture's bottom edge is black, like the background), and zoomed in around the label
-            // rather than the centre, so "FaarisPorts" stays clear of the screen's rounded bottom edge.
-            image.rectTransform.anchorMin = new Vector2(0f, 0.05f);
-            image.rectTransform.anchorMax = new Vector2(1f, 1.05f);
-            image.rectTransform.pivot = new Vector2(0.5f, 0.12f);
-            splash.image = image;
             var fitter = image.gameObject.AddComponent<AspectRatioFitter>();
             fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
             fitter.aspectRatio = (float)texture.width / texture.height;
@@ -72,7 +79,10 @@ namespace IOSPort
             if (shownAt < 0f)
                 shownAt = Time.unscaledTime;
             float shown = Time.unscaledTime - shownAt;
-            image.rectTransform.localScale = Vector3.one * (1f + ZoomPerSecond * shown);
+            // Mods starting up hold some frames for seconds; counting only a short step for those keeps the zoom from
+            // jumping ahead after each one.
+            zoomed += Mathf.Min(Time.unscaledDeltaTime, MaxZoomStep);
+            frame.localScale = Vector3.one * (1f + ZoomPerSecond * zoomed);
 
             if (fadeStart < 0f)
             {

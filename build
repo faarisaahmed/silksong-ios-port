@@ -183,4 +183,4 @@ rm -rf $WORK/build/DerivedData $XCODE
 
 print
 print -P "%F{green}Done:%f $OUT ($(du -h $OUT | cut -f1))"
-print "Install it with Sideloadly. On the phone, mod configs and logs are in Files > Silksong > BepInEx."
+print "Install it with Sideport. On the phone, mod configs and logs are in Files > Silksong > BepInEx."

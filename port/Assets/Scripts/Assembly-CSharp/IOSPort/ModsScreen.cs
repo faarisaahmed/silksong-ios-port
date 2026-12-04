@@ -494,7 +494,8 @@ namespace IOSPort
         }
 
         // A mod's zip: Thunderstore's (plugins/, config/, manifest.json...), a BepInEx folder, or just the files.
-        // Its files go into plugins/<zip name>/, configs into config/.
+        // Its files go into plugins/<zip name>/, configs into config/. A Stitchwork skin pack has no DLLs, only a
+        // Stitchwork (or Patchwork) folder, which Stitchwork finds anywhere under plugins.
         static string InstallZip(string file, out string name)
         {
             name = Path.GetFileNameWithoutExtension(file);
@@ -503,11 +504,13 @@ namespace IOSPort
             string target = Path.Combine(Plugins, name);
             string rootPath = Path.GetFullPath(Root) + Path.DirectorySeparatorChar;
             int dlls = 0, patchers = 0;
+            bool skin;
             using (var zip = new ZipArchive(File.OpenRead(file), ZipArchiveMode.Read))
             {
                 var items = zip.Entries.Where(e => e.Name.Length > 0).Select(e => (entry: e, path: e.FullName.Replace('\\', '/').TrimStart('/'))).ToList();
-                if (!items.Any(i => i.path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)))
-                    return Path.GetFileName(file) + " has no mod DLLs in it";
+                skin = !items.Any(i => i.path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase));
+                if (skin && !items.Any(i => IsSkinPath(i.path)))
+                    return Path.GetFileName(file) + " has no mod DLLs or Stitchwork skins in it";
                 DeletePath(target);
                 foreach (var (entry, original) in items)
                 {
@@ -531,13 +534,20 @@ namespace IOSPort
                         input.CopyTo(output);
                 }
             }
-            if (dlls == 0)
+            if (dlls == 0 && !skin)
             {
                 DeletePath(target);
                 return Path.GetFileName(file) + (patchers > 0 ? " only has BepInEx patchers, which can't be added on the phone" : " has no mod DLLs in it");
             }
             return null;
         }
+
+        static bool IsSkinPath(string path) =>
+            ("/" + path).IndexOf("/Stitchwork/", StringComparison.OrdinalIgnoreCase) >= 0
+            || ("/" + path).IndexOf("/Patchwork/", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        static bool HasSkin(string dir) =>
+            Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories).Any(d => IsSkinPath(d.Replace('\\', '/') + "/"));
 
         // ---- list ----
 
@@ -620,8 +630,9 @@ namespace IOSPort
             if (mine.Count == 0)
             {
                 bool hasDll = File.Exists(path) || Directory.Exists(path) && Directory.GetFiles(path, "*.dll", SearchOption.AllDirectories).Length > 0;
-                e.Status = !hasDll ? "No DLLs in here" : "Loads the next time the game starts";
-                e.Problem = !hasDll;
+                bool skin = !hasDll && Directory.Exists(path) && HasSkin(path);
+                e.Status = skin ? "A Stitchwork skin" : !hasDll ? "No DLLs in here" : "Loads the next time the game starts";
+                e.Problem = !hasDll && !skin;
                 return;
             }
             var problem = mine.FirstOrDefault(m => m.error != null && !m.error.StartsWith("already"));
