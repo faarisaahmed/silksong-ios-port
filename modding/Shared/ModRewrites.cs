@@ -406,6 +406,38 @@ namespace IOSPort.Mods
             return true;
         }
 
+        // Stitchwork's sprite sheet copies are kept to what the iPhone's memory allows (IOSPort.Mods.SkinMemory):
+        //   SpriteLoader.LoadCollection starts with SkinMemory.Note(collection)
+        //   SpriteLoader.SnapshotCollections returns its list through SkinMemory.Filter
+        public static bool FixStitchwork(ModuleDefinition module)
+        {
+            var loader = module.GetType("Stitchwork.Handlers.SpriteLoader");
+            var load = loader?.Methods.FirstOrDefault(m => m.Name == "LoadCollection" && m.Parameters.Count == 1 && m.HasBody);
+            var snapshot = loader?.Methods.FirstOrDefault(m => m.Name == "SnapshotCollections" && m.Parameters.Count == 0 && m.HasBody);
+            if (load == null || snapshot == null)
+                return false;
+            var memory = new TypeReference("IOSPort.Mods", "SkinMemory", module, Reference(module, "IOSPort.ModRuntime"));
+            var note = new MethodReference("Note", module.TypeSystem.Void, memory);
+            note.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            var filter = new MethodReference("Filter", module.TypeSystem.Void, memory);
+            filter.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+
+            var il = load.Body.GetILProcessor();
+            var first = load.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, note));
+
+            il = snapshot.Body.GetILProcessor();
+            foreach (var ret in snapshot.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
+            {
+                // dup; call Filter; ret — the ret instruction stays the branch target, so it becomes the dup.
+                ret.OpCode = OpCodes.Dup;
+                il.InsertAfter(ret, il.Create(OpCodes.Ret));
+                il.InsertAfter(ret, il.Create(OpCodes.Call, filter));
+            }
+            return true;
+        }
+
         static void ClearBody(MethodDefinition method)
         {
             method.Body.Instructions.Clear();

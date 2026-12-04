@@ -53,6 +53,7 @@ namespace IOSPort.Mods
                 try { SkinScaling.Run(bundled, RootPath, log); }
                 catch (Exception e) { log.LogError("Couldn't shrink the skins' sprites for the iPhone: " + e); }
                 LoadPlugins(bundled);
+                MemoryWatch.Start(log);
             }
             catch (Exception e)
             {

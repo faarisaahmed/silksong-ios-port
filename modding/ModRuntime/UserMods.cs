@@ -20,7 +20,7 @@ namespace IOSPort.Mods
         const string FlagFile = "iosport/mod-loader.txt";
         const string AotFolder = "iosport/aot";
         // Bump when ModRewrites changes, so cached copies get redone.
-        const string RewriteVersion = "6";
+        const string RewriteVersion = "7";
 
         public sealed class Mod
         {
@@ -251,6 +251,7 @@ namespace IOSPort.Mods
             int skipped = ModRewrites.SkipMethods(definition.MainModule);
             ModRewrites.FixMonoModCreateDelegate(definition.MainModule);
             ModRewrites.FixAssetHelper(definition.MainModule);
+            ModRewrites.FixStitchwork(definition.MainModule);
             foreach (var u in unresolved)
                 log.LogDebug(mod.File + ": AccessTools.FieldRefAccess for " + u + " is generated when it's first used");
             if (fieldRefs + fixes + keys + skipped > 0)
