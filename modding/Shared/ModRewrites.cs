@@ -259,19 +259,26 @@ namespace IOSPort.Mods
             return count;
         }
 
-        // Mods that grow the managed heap ahead of time by allocating a big array and dropping it (Stitchwork: a few
-        // hundred MB, against GC stutter on PC). IL2CPP keeps that memory rather than handing it back to iOS, which then
-        // closes the game sooner when memory runs short, so these methods return straight away.
-        static readonly string[] HeapPrewarms = { "Stitchwork.Util.GCUtil::PrewarmHeap" };
+        // Methods that return straight away on iOS:
+        //  - MonoMod's SetMonoCorlibInternal (MonoMod.Utils, and copies of it in mods) sets a flag inside a newly
+        //    generated assembly by writing a byte at Mono's struct offset. IL2CPP passes its "is this Mono" check, and
+        //    the byte landed in the assembly list, so the next generated assembly (Harmony's FieldRefAccess, HKMP,
+        //    Stitchwork) crashed the game. Mono only needs the flag for its access checks, which IL2CPP doesn't make.
+        //  - Mods that grow the managed heap ahead of time by allocating a big array and dropping it (Stitchwork: a
+        //    few hundred MB, against GC stutter on PC). IL2CPP keeps that memory rather than handing it back to iOS,
+        //    which then closes the game sooner when memory runs short.
+        static bool Skipped(TypeDefinition type, MethodDefinition method) =>
+            method.Name == "SetMonoCorlibInternal" && type.Namespace.StartsWith("MonoMod")
+            || type.FullName == "Stitchwork.Util.GCUtil" && method.Name == "PrewarmHeap";
 
-        public static int SkipHeapPrewarms(ModuleDefinition module)
+        public static int SkipMethods(ModuleDefinition module)
         {
             int count = 0;
             foreach (var type in module.GetTypes())
             {
                 foreach (var method in type.Methods.Where(m => m.HasBody && m.ReturnType.MetadataType == MetadataType.Void))
                 {
-                    if (!HeapPrewarms.Contains(type.FullName + "::" + method.Name))
+                    if (!Skipped(type, method))
                         continue;
                     method.Body.Instructions.Clear();
                     method.Body.ExceptionHandlers.Clear();

@@ -248,12 +248,11 @@ namespace IOSPort.Mods
             int keys = ModRewrites.RedirectKeys(definition.MainModule);
             ModRewrites.RedirectResources(definition.MainModule);
             ModRewrites.RedirectAssemblyLoads(definition.MainModule);
-            if (ModRewrites.SkipHeapPrewarms(definition.MainModule) > 0)
-                log.LogInfo(mod.File + ": skips its heap prewarm on iPhone (memory iOS wouldn't get back)");
+            int skipped = ModRewrites.SkipMethods(definition.MainModule);
             foreach (var u in unresolved)
                 log.LogWarning(mod.File + ": AccessTools.FieldRefAccess for " + u + " can't work on iPhone");
-            if (fieldRefs + fixes + keys > 0)
-                log.LogInfo($"{mod.File}: adjusted for iPhone ({fieldRefs} field accessors, {fixes} assembly lookups, {keys} key reads)");
+            if (fieldRefs + fixes + keys + skipped > 0)
+                log.LogInfo($"{mod.File}: adjusted for iPhone ({fieldRefs} field accessors, {fixes} assembly lookups, {keys} key reads, {skipped} methods left out)");
             var stream = new MemoryStream();
             definition.Write(stream);
             byte[] bytes = stream.ToArray();
