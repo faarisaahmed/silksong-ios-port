@@ -54,7 +54,14 @@ fi
 : ${WORK:=$HERE/work} ${NAME:=Silksong-Modded} ${BEPINEX:=$HERE/BepInEx} ${BUNDLE_ID:=com.personal.silksong}
 
 step() { print -P "%F{cyan}==>%f $*"; }
-fail() { print -P "%F{red}build failed:%f $*"; print "Logs: $LOG"; exit 1; }
+fail() {
+  print -P "%F{red}build failed:%f $*"
+  # An expired Unity license still opens the project and builds assets, but turns off iPhone builds.
+  if grep -rqs "build target was unsupported" $LOG; then
+    print "Unity's license has expired (the free license needs Unity Hub to go online about once a month). Open Unity Hub, sign in, then run this again."
+  fi
+  print "Logs: $LOG"; exit 1
+}
 
 [[ -f $WORK/.done/import ]] || { print -P "%F{red}Run ./setup first%f (it makes the Unity project this builds from)."; exit 1; }
 source $WORK/paths.env

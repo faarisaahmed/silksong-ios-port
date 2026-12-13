@@ -29,7 +29,7 @@ The rest of this file goes through everything step by step. If you've never done
 
 ## What you need
 
-**A Mac.** This can't be done on Windows or Linux, because building an iPhone app needs Xcode and Xcode only runs on macOS. Apple Silicon (M1 or newer) is best. Intel Macs should work but are a lot slower and haven't been tested. You need a macOS version that runs Xcode 15 or newer (macOS 13.5 or later).
+**A Mac.** This can't be done on Windows or Linux, because building an iPhone app needs Xcode and Xcode only runs on macOS. Apple Silicon (M1 or newer) is best. Intel Macs should work but are a lot slower and haven't been tested. You need a macOS version that runs Xcode 15 or newer (macOS 13.5 or later). With Xcode 15 the mod loader IPA compiles the game code for size instead of speed (`-Oz`), because Xcode 15 can't link game code over 128 MB and the mod loader's hook points take it past that; Xcode 16 or newer builds it at full speed.
 
 **About 65 GB of free disk space** while setting up (75 to be comfortable). Roughly:
 

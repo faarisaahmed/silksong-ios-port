@@ -9,6 +9,16 @@ DERIVED=${2:A}
 OUT=${3:A}
 STAGE=$DERIVED-ipa
 
+# Xcode 15's linker can't link game code over 128 MB ("B/BL out of range"): it doesn't add the jump stubs newer
+# versions do. Compiling the game code for size instead of speed keeps it under that (Silksong 1.1 with the mod
+# loader's hook points: 153 MB at -O3, 137 MB at -Os).
+if [[ $(xcodebuild -version | head -1) == "Xcode 15."* ]]; then
+  PBX="$XCODE_PROJ/Unity-iPhone.xcodeproj/project.pbxproj"
+  sed -i '' -e 's/ --compiler-flags=-O[sz] / /' \
+    -e 's/--configuration=\\"$IL2CPP_CONFIG\\" /--configuration=\\"$IL2CPP_CONFIG\\" --compiler-flags=-Oz /' "$PBX"
+  grep -q -- '--compiler-flags=-Oz' "$PBX" || { echo "Couldn't set the game code to compile for size (needed with Xcode 15)"; exit 1; }
+fi
+
 set +e
 xcodebuild \
   -project "$XCODE_PROJ/Unity-iPhone.xcodeproj" \
@@ -18,7 +28,7 @@ xcodebuild \
   -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-  build | grep -E "error:|\*\* BUILD"
+  build | grep -E "error:|^ld: |\*\* BUILD"
 XCODE_STATUS=${pipestatus[1]}
 set -e
 (( XCODE_STATUS == 0 )) || { echo "Xcode build failed"; exit 1; }
