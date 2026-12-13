@@ -10,6 +10,36 @@ namespace IOSPort
     public class OutOfBoundsFade : MonoBehaviour
     {
         const float HalfView = 14.6f;  // CameraController's half width of the view
+
+        // Game 1.0 has a float xLimit (the right edge; the left one is fixed at HalfView). Later versions
+        // (Sea of Sorrow, 1.1) made it a MinMaxFloat with Start and End. Read it either way so one file builds for both.
+        static System.Reflection.FieldInfo limitField;
+        static System.Func<object, float> limitStart, limitEnd;
+
+        static void XLimit(CameraController cc, out float lo, out float hi)
+        {
+            limitField ??= typeof(CameraController).GetField("xLimit");
+            object v = limitField?.GetValue(cc);
+            if (v is float f) { lo = HalfView; hi = f; return; }
+            if (v == null) { lo = HalfView; hi = float.MaxValue; return; }
+            if (limitStart == null)
+            {
+                limitStart = Member(v.GetType(), "Start");
+                limitEnd = Member(v.GetType(), "End");
+            }
+            lo = limitStart(v);
+            hi = limitEnd(v);
+        }
+
+        static System.Func<object, float> Member(System.Type t, string name)
+        {
+            var field = t.GetField(name);
+            if (field != null) return o => System.Convert.ToSingle(field.GetValue(o));
+            var prop = t.GetProperty(name);
+            if (prop != null) return o => System.Convert.ToSingle(prop.GetValue(o));
+            float fallback = name == "Start" ? HalfView : float.MaxValue;
+            return o => fallback;
+        }
         const float Feather = 1.2f;    // world units of fade before solid black
 
         RawImage leftSolid, leftFade, rightSolid, rightFade;
@@ -91,8 +121,9 @@ namespace IOSPort
             }
             float camX = cam.transform.position.x, camY = cam.transform.position.y;
             // How far the camera is allowed to go, plus half a 16:9 view: the edge of what's meant to be seen.
-            float minX = cc.CurrentLockArea != null ? Mathf.Max(cc.xLockMin, HalfView) : HalfView;
-            float maxX = cc.CurrentLockArea != null && cc.xLockMax > 0 ? Mathf.Min(cc.xLockMax, cc.xLimit) : cc.xLimit;
+            XLimit(cc, out float lo, out float hi);
+            float minX = cc.CurrentLockArea != null ? Mathf.Max(cc.xLockMin, lo) : lo;
+            float maxX = cc.CurrentLockArea != null && cc.xLockMax > 0 ? Mathf.Min(cc.xLockMax, hi) : hi;
             float left = Mathf.Min(minX - HalfView, camX - HalfView);
             float right = Mathf.Max(maxX + HalfView, camX + HalfView);
             float V(float x) => cam.WorldToViewportPoint(new Vector3(x, camY, 0)).x;

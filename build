@@ -6,6 +6,8 @@
 #   ./build --sim           -> builds and runs it in the iOS Simulator instead (for testing)
 #   ./build --bepinex <dir> -> use a different BepInEx folder
 #   ./build --bundle-id <id> -> change the app's bundle id (to install it next to another copy)
+#   ./build --app-name <name> -> the mod loader's name on the home screen and in Files (default: Silksong Mods)
+#   ./build --work <dir>     -> build from another ./setup project (./setup --work <dir>), e.g. a newer game version
 #   ./build --mod-loader    -> output/Silksong-ModLoader.ipa: no mods built in; it loads mods put in the Files app
 #                              (needs internet once, for HybridCLR, and uses its own copy of the project: work-mods)
 set -euo pipefail
@@ -17,6 +19,7 @@ MODLOADER=0
 NAME=
 BEPINEX=
 BUNDLE_ID=
+APP_NAME=
 while (( $# )); do
   case $1 in
     --sim) SIM=1 ;;
@@ -25,7 +28,8 @@ while (( $# )); do
     --bepinex) BEPINEX=${2:A}; shift ;;
     --bundle-id) BUNDLE_ID=$2; shift ;;
     --work) WORK=${2:A}; shift ;;
-    -h|--help) sed -n '2,11p' $0; exit 0 ;;
+    --app-name) APP_NAME=$2; shift ;;
+    -h|--help) sed -n '2,13p' $0; exit 0 ;;
     *) echo "unknown option $1"; exit 2 ;;
   esac
   shift
@@ -154,9 +158,10 @@ if (( ${#PRECOMPILED} )); then
 fi
 
 if (( SIM )); then XCODE=$WORK/build/XcodeSim; SIMARG=-iosportSimulator; else XCODE=$WORK/build/Xcode; SIMARG=; fi
+APPARGS=(); [[ -n $APP_NAME ]] && APPARGS=(-iosportAppName "$APP_NAME")
 step "Building the iOS player with Unity (about 15-25 minutes)"
 $UNITY -batchmode -quit -projectPath $PROJECT -executeMethod $PLAYER_METHOD \
-  -iosportOut $XCODE -iosportBundleId $BUNDLE_ID ${SIMARG:+$SIMARG} -logFile $LOG/unity.log || {
+  -iosportOut $XCODE -iosportBundleId $BUNDLE_ID ${SIMARG:+$SIMARG} $APPARGS -logFile $LOG/unity.log || {
     grep -E "error CS|\[IOSPort\]|Exception|BuildFailed|weaver failed" $LOG/unity.log | head -30
     fail "Unity build failed (see unity.log)"
   }
@@ -183,4 +188,4 @@ rm -rf $WORK/build/DerivedData $XCODE
 
 print
 print -P "%F{green}Done:%f $OUT ($(du -h $OUT | cut -f1))"
-print "Install it with Sideport. On the phone, mod configs and logs are in Files > Silksong > BepInEx."
+print "Install it with Sideport. On the phone, mod configs and logs are in Files > ${APP_NAME:-Silksong} > BepInEx."

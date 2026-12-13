@@ -57,6 +57,8 @@ namespace IOSPort
             // The key bar's keys (KeyCode names), in order; keysSet once the layout has its own list.
             public bool keysSet;
             public List<string> keys = new List<string>();
+            // Set in copies made with EXPORT CONTROLS, so the other port's file isn't taken for this one's.
+            public string game;
         }
 
         class Role
@@ -2088,6 +2090,8 @@ namespace IOSPort
                 (() => PerformanceSettings.EffectsLabel, PerformanceSettings.ToggleEffects),
                 (() => SaveExport.Label, SaveExport.Export),
                 (() => SaveImport.Label, SaveImport.Import),
+                (() => ControlsFile.ExportLabel, ControlsFile.Export),
+                (() => ControlsFile.ImportLabel, ControlsFile.Import),
                 (() => remapping ? "BACK TO LAYOUT EDITING" : "EDIT BUTTON LAYOUT", () => { settingsOpen = false; if (!remapping) StartRemap(); }),
                 (() => "CLOSE", () => settingsOpen = false),
             };
@@ -2131,9 +2135,13 @@ namespace IOSPort
             SaveLayout();
         }
 
-        void ResetLayout()
+        void ResetLayout() => ApplyLayout(DefaultLayout(), false);
+
+        // Replaces the buttons with another layout's (opacity too when it's an imported one).
+        void ApplyLayout(Layout defaults, bool withOpacity)
         {
-            var defaults = DefaultLayout();
+            if (withOpacity)
+                layout.opacity = defaults.opacity;
             foreach (var c in buttons)
                 Destroy(c.Rect.gameObject);
             foreach (var c in huds)
@@ -2248,78 +2256,117 @@ namespace IOSPort
         {
             try
             {
-                var json = PlayerPrefs.GetString(PrefsKey, "");
-                if (!string.IsNullOrEmpty(json))
-                {
-                    var saved = JsonUtility.FromJson<Layout>(json);
-                    if (saved != null && saved.version == 3 && saved.items.Count > 0)
-                    {
-                        // v4 swapped the default Bind and Needolin spots; keep the rest of a saved layout.
-                        var bind = saved.items.Find(i => i.id == "bind");
-                        var needolin = saved.items.Find(i => i.id == "needolin");
-                        if (bind != null && needolin != null)
-                        {
-                            (bind.x, needolin.x) = (needolin.x, bind.x);
-                            (bind.y, needolin.y) = (needolin.y, bind.y);
-                            (bind.size, needolin.size) = (needolin.size, bind.size);
-                        }
-                        saved.version = 4;
-                    }
-                    if (saved != null && saved.version == 4 && saved.items.Count > 0)
-                    {
-                        // v5 moved Bind next to Dash, Needolin into Bind's old spot and Menu into Needolin's.
-                        // Only buttons still where v4 put them move, so custom placements are kept.
-                        MoveIfAt(saved, "menu", 0.805f, 0.91f, 0.74f);
-                        MoveIfAt(saved, "bind", 0.805f, 0.565f, 0.38f);
-                        MoveIfAt(saved, "needolin", 0.805f, 0.74f, 0.565f);
-                        saved.version = 5;
-                    }
-                    if (saved != null && saved.version == 5 && saved.items.Count > 0)
-                    {
-                        // v6 added Taunt in Menu's spot and moved Menu left of it.
-                        if (!saved.items.Exists(i => i.id == "taunt"))
-                        {
-                            var menu = saved.items.Find(i => i.id == "menu");
-                            if (menu != null && Mathf.Abs(menu.x - 0.805f) < 0.01f && Mathf.Abs(menu.y - 0.74f) < 0.01f)
-                                menu.x = 0.715f;
-                            saved.items.Add(DefaultLayout().items.Find(i => i.id == "taunt"));
-                        }
-                        saved.version = 6;
-                    }
-                    if (saved != null && saved.version == 6 && saved.items.Count > 0)
-                    {
-                        // v7 moved the joystick lower and further left, where the HK port has it (if not moved by hand).
-                        var stick = saved.items.Find(i => i.id == "stick");
-                        if (stick != null && Mathf.Abs(stick.x - 0.12f) < 0.01f && Mathf.Abs(stick.y - 0.26f) < 0.01f)
-                        {
-                            stick.x = 0.105f;
-                            stick.y = 0.2f;
-                        }
-                        saved.version = 7;
-                    }
-                    if (saved != null && saved.version == 7 && saved.items.Count > 0)
-                    {
-                        // v8 made the HUD blocks layout items: v7's two offsets become one item, or two if apart.
-                        var masks = new Vector2(saved.hudMasksX, saved.hudMasksY);
-                        var spool = new Vector2(saved.hudSpoolX, saved.hudSpoolY);
-                        if (masks == spool)
-                            saved.items.Add(new Item { id = "hud", role = HudRole, hud = AllHud, x = masks.x, y = masks.y });
-                        else
-                        {
-                            saved.items.Add(new Item { id = "hud", role = HudRole, hud = 1, x = masks.x, y = masks.y });
-                            saved.items.Add(new Item { id = "hud2", role = HudRole, hud = AllHud & ~1, x = spool.x, y = spool.y });
-                        }
-                        saved.version = LayoutVersion;
-                    }
-                    if (saved != null && saved.version == LayoutVersion && saved.items.Count > 0)
-                        return saved;
-                }
+                var saved = ParseLayout(PlayerPrefs.GetString(PrefsKey, ""));
+                if (saved != null)
+                    return saved;
             }
             catch (Exception e)
             {
                 Debug.LogWarning("[IOSPort] Could not load touch layout: " + e.Message);
             }
             return DefaultLayout();
+        }
+
+        // A layout's JSON (the saved one, or a copy from EXPORT CONTROLS) brought up to this LayoutVersion; null when
+        // it isn't a layout.
+        static Layout ParseLayout(string json)
+        {
+            if (!string.IsNullOrEmpty(json))
+            {
+                var saved = JsonUtility.FromJson<Layout>(json);
+                if (saved != null && saved.version == 3 && saved.items.Count > 0)
+                {
+                    // v4 swapped the default Bind and Needolin spots; keep the rest of a saved layout.
+                    var bind = saved.items.Find(i => i.id == "bind");
+                    var needolin = saved.items.Find(i => i.id == "needolin");
+                    if (bind != null && needolin != null)
+                    {
+                        (bind.x, needolin.x) = (needolin.x, bind.x);
+                        (bind.y, needolin.y) = (needolin.y, bind.y);
+                        (bind.size, needolin.size) = (needolin.size, bind.size);
+                    }
+                    saved.version = 4;
+                }
+                if (saved != null && saved.version == 4 && saved.items.Count > 0)
+                {
+                    // v5 moved Bind next to Dash, Needolin into Bind's old spot and Menu into Needolin's.
+                    // Only buttons still where v4 put them move, so custom placements are kept.
+                    MoveIfAt(saved, "menu", 0.805f, 0.91f, 0.74f);
+                    MoveIfAt(saved, "bind", 0.805f, 0.565f, 0.38f);
+                    MoveIfAt(saved, "needolin", 0.805f, 0.74f, 0.565f);
+                    saved.version = 5;
+                }
+                if (saved != null && saved.version == 5 && saved.items.Count > 0)
+                {
+                    // v6 added Taunt in Menu's spot and moved Menu left of it.
+                    if (!saved.items.Exists(i => i.id == "taunt"))
+                    {
+                        var menu = saved.items.Find(i => i.id == "menu");
+                        if (menu != null && Mathf.Abs(menu.x - 0.805f) < 0.01f && Mathf.Abs(menu.y - 0.74f) < 0.01f)
+                            menu.x = 0.715f;
+                        saved.items.Add(DefaultLayout().items.Find(i => i.id == "taunt"));
+                    }
+                    saved.version = 6;
+                }
+                if (saved != null && saved.version == 6 && saved.items.Count > 0)
+                {
+                    // v7 moved the joystick lower and further left, where the HK port has it (if not moved by hand).
+                    var stick = saved.items.Find(i => i.id == "stick");
+                    if (stick != null && Mathf.Abs(stick.x - 0.12f) < 0.01f && Mathf.Abs(stick.y - 0.26f) < 0.01f)
+                    {
+                        stick.x = 0.105f;
+                        stick.y = 0.2f;
+                    }
+                    saved.version = 7;
+                }
+                if (saved != null && saved.version == 7 && saved.items.Count > 0)
+                {
+                    // v8 made the HUD blocks layout items: v7's two offsets become one item, or two if apart.
+                    var masks = new Vector2(saved.hudMasksX, saved.hudMasksY);
+                    var spool = new Vector2(saved.hudSpoolX, saved.hudSpoolY);
+                    if (masks == spool)
+                        saved.items.Add(new Item { id = "hud", role = HudRole, hud = AllHud, x = masks.x, y = masks.y });
+                    else
+                    {
+                        saved.items.Add(new Item { id = "hud", role = HudRole, hud = 1, x = masks.x, y = masks.y });
+                        saved.items.Add(new Item { id = "hud2", role = HudRole, hud = AllHud & ~1, x = spool.x, y = spool.y });
+                    }
+                    saved.version = LayoutVersion;
+                }
+                if (saved != null && saved.version == LayoutVersion && saved.items.Count > 0)
+                    return saved;
+            }
+            return null;
+        }
+
+        // EXPORT CONTROLS: the layout as a file's contents.
+        internal static string LayoutJson()
+        {
+            if (instance == null)
+                return null;
+            var copy = JsonUtility.FromJson<Layout>(JsonUtility.ToJson(instance.layout));
+            copy.game = ControlsFile.Game;
+            return JsonUtility.ToJson(copy, true);
+        }
+
+        // The settings panel's labels again, for a status that changed after a tap (the Files picker returning).
+        internal static void RefreshSettings() => instance?.RefreshSettingsLabels();
+
+        // IMPORT CONTROLS: a file from EXPORT CONTROLS (this copy of the port or another) becomes the layout.
+        internal static string ImportLayout(string json)
+        {
+            if (instance == null)
+                return "THE CONTROLS AREN'T UP YET";
+            Layout imported;
+            try { imported = ParseLayout(json); }
+            catch (Exception) { imported = null; }
+            if (imported == null)
+                return "NOT A CONTROLS FILE";
+            if (!string.IsNullOrEmpty(imported.game) && imported.game != ControlsFile.Game)
+                return "THAT'S " + imported.game.ToUpperInvariant() + "'S LAYOUT";
+            imported.game = null;
+            instance.ApplyLayout(imported, true);
+            return null;
         }
 
         static void MoveIfAt(Layout l, string id, float x, float oldY, float newY)

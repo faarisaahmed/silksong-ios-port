@@ -259,6 +259,7 @@ The host's game is the server, so the others drop out when the host quits. Addon
 - A settings panel (the gear on the title screen) for touch controls, screen width (full width or 16:9 like PC), render scale and other performance options.
 - Automatic save backups in `SaveBackups/`, one file per save slot each time it changes (`Save 1 - 2026-11-04 19.30.dat`, the newest 15 kept), and an **Export saves** button that zips your saves to share or keep in iCloud.
 - **Import saves** (title screen settings panel) takes a zip from Export saves, or `user1.dat` to `user4.dat` from a PC or another phone. `userN.dat` and a backup (`Save N - <date>.dat`) go into slot N, a `.dat` with any other name goes into the first empty slot. Whatever was in those slots is backed up to `SaveBackups/` first.
+- **Export controls** and **Import controls** (settings panel) save the touch button layout as a JSON file and load it back, so a new copy of the app (or another phone) gets your layout without rearranging it. Any copy of the Silksong port takes it, including one built from another game version; the HK port's layout files aren't taken.
 - Saves and mod files visible in the Files app.
 - Builds with mods get an FN button with a bar of keys for mod menus (F1-F12 and ESC to start, more can be added), and mod loader IPAs a MODS screen on the title screen (see [Mod loader IPA](#mod-loader-ipa)).
 - Runs at the screen's refresh rate instead of iOS's default 30 fps cap.
@@ -295,9 +296,24 @@ mv work work-old
 
 Delete `work-old` once the new one builds. Mods may need updating for a new game version too.
 
+Setup uses the Unity version the game was made with (it reads it from `UnityPlayer.dll`), and offers to install it.
+
+### A second app for a new game version
+
+To keep the current app and its mods as they are and try a new version (Sea of Sorrow, 1.1.33339, made with Unity 6000.0.61f1) as its own mod loader app next to it:
+
+```
+./setup --work work-sos --project-only "/path/to/Hollow Knight Silksong 1.1"
+./build --mod-loader --work work-sos --bundle-id com.personal.silksong.sos --app-name "Silksong SoS" --name Silksong-SeaOfSorrow
+```
+
+`--project-only` stops once the Unity project is made (the no-mods IPA isn't needed), and the first `./build` builds the game's assets for it (an hour or two, once). The app has its own name, saves and `BepInEx` folder. Bring saves over with Export saves and Import saves, and the button layout with Export controls and Import controls.
+
 ## Troubleshooting
 
 **"Unity has no license"** - Open Unity Hub, sign in, and add a free Personal license under Preferences > Licenses.
+
+**"build target was unsupported" (in assets.log or unity.log)** - The Unity license has expired: the free license works offline for about a month, then Unity still opens projects but turns off iPhone builds. Open Unity Hub and sign in, then build again.
 
 **"these aren't the Windows game files"** - You gave it the Mac version of the game. Get the Windows version (see Step 3).
 

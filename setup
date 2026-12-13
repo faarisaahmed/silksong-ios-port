@@ -7,8 +7,13 @@
 #   ./setup --steam <steam username>               downloads the Windows version with SteamCMD
 #
 # Options:
-#   --work <dir>    where to put everything (default: ./work). Needs about 65 GB free.
-#   --keep-going    skip the free space check
+#   --work <dir>      where to put everything (default: ./work). Needs about 65 GB free.
+#   --keep-going      skip the free space check
+#   --project-only    stop once the Unity project is made, without building the no-mods IPA
+#                     (for a project that's only built with ./build --mod-loader --work <dir>)
+#
+# Unity is the version the game was made with (read from its UnityPlayer.dll; 6000.0.50f1 for 1.0.29315), so a
+# game update that moved to a newer Unity (Sea of Sorrow, 1.1: 6000.0.61f1) gets its own project with --work.
 #
 # If it stops partway, fix the problem and run the same command again. Finished steps are skipped.
 set -euo pipefail
@@ -18,12 +23,14 @@ WORK=$HERE/work
 SOURCE=
 STEAM_USER=
 CHECK_SPACE=1
+PROJECT_ONLY=0
 while (( $# )); do
   case $1 in
     --work) WORK=${2:A}; shift ;;
     --steam) STEAM_USER=$2; shift ;;
     --keep-going) CHECK_SPACE=0 ;;
-    -h|--help) sed -n '2,13p' $0; exit 0 ;;
+    --project-only) PROJECT_ONLY=1 ;;
+    -h|--help) sed -n '2,18p' $0; exit 0 ;;
     -*) echo "unknown option $1"; exit 2 ;;
     *) SOURCE=${1:A} ;;
   esac
@@ -37,7 +44,7 @@ done_step() { [[ -f $WORK/.done/$1 ]]; }
 mark() { touch $WORK/.done/$1; }
 
 if [[ -z $SOURCE && -z $STEAM_USER ]]; then
-  [[ -f $WORK/.done/game || -f $WORK/.done/port ]] || { sed -n '2,13p' $0; exit 2; }
+  [[ -f $WORK/.done/game || -f $WORK/.done/port ]] || { sed -n '2,18p' $0; exit 2; }
 fi
 
 mkdir -p $WORK/.done $WORK/logs $WORK/tools
@@ -72,26 +79,40 @@ fi
 DOTNET=$DOTNET_ROOT/dotnet
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
-# Unity 6000.0.50f1 with iOS Build Support
+# The game's Unity version and its download id, from UnityPlayer.dll ("6000.0.61f1_74a0adb02c31"). It's remembered,
+# since setup deletes its copy of the game later; the GOG installer and Steam don't have the file until extracted.
+UNITY_VERSION=6000.0.50f1 UNITY_HASH=f1ef1dca8bff
+if [[ ! -f $WORK/unity-version ]]; then
+  for f in "$SOURCE/UnityPlayer.dll" "$GAME/UnityPlayer.dll"; do
+    [[ -f $f ]] || continue
+    v=$(strings -n 8 "$f" | grep -m1 -E '^6000\.[0-9]+\.[0-9]+f[0-9]+_[0-9a-f]{12}$' || true)
+    [[ -n $v ]] && { print -r -- $v > $WORK/unity-version; break; }
+  done
+fi
+if [[ -f $WORK/unity-version ]]; then
+  v=$(<$WORK/unity-version); UNITY_VERSION=${v%_*} UNITY_HASH=${v#*_}
+fi
+
+# Unity $UNITY_VERSION with iOS Build Support
 UNITY_DIR=
-for d in /Applications/Unity/Hub/Editor/6000.0.50f1 $HOME/Applications/Unity/Hub/Editor/6000.0.50f1; do
+for d in /Applications/Unity/Hub/Editor/$UNITY_VERSION $HOME/Applications/Unity/Hub/Editor/$UNITY_VERSION; do
   [[ -x $d/Unity.app/Contents/MacOS/Unity ]] && { UNITY_DIR=$d; break; }
 done
 if [[ -z $UNITY_DIR ]]; then
-  step "Unity 6000.0.50f1 isn't installed"
+  step "Unity $UNITY_VERSION isn't installed"
   print "    Easiest: open Unity Hub > Installs > Install Editor > Archive > download archive,"
-  print "    pick 6000.0.50f1 and tick \"iOS Build Support\"."
+  print "    pick $UNITY_VERSION and tick \"iOS Build Support\"."
   print -n "    Or setup can download and install it for you now (about 5 GB). Do that? [y/N] "
   read -r answer
-  [[ $answer == [yY]* ]] || fail "install Unity 6000.0.50f1 with iOS Build Support, then run ./setup again"
-  UNITY_DIR=$HOME/Applications/Unity/Hub/Editor/6000.0.50f1
-  B=https://download.unity3d.com/download_unity/f1ef1dca8bff
-  if [[ $ARCH == arm64 ]]; then EDITOR_PKG=MacEditorInstallerArm64/Unity-6000.0.50f1.pkg; else EDITOR_PKG=MacEditorInstaller/Unity-6000.0.50f1.pkg; fi
+  [[ $answer == [yY]* ]] || fail "install Unity $UNITY_VERSION with iOS Build Support, then run ./setup again"
+  UNITY_DIR=$HOME/Applications/Unity/Hub/Editor/$UNITY_VERSION
+  B=https://download.unity3d.com/download_unity/$UNITY_HASH
+  if [[ $ARCH == arm64 ]]; then EDITOR_PKG=MacEditorInstallerArm64/Unity-$UNITY_VERSION.pkg; else EDITOR_PKG=MacEditorInstaller/Unity-$UNITY_VERSION.pkg; fi
   DL=$WORK/tools/unity-dl; rm -rf $DL; mkdir -p $DL
   note "downloading the editor..."
   curl -fSL -C - -o $DL/editor.pkg $B/$EDITOR_PKG || fail "editor download failed"
   note "downloading iOS Build Support..."
-  curl -fSL -C - -o $DL/ios.pkg $B/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-6000.0.50f1.pkg || fail "iOS support download failed"
+  curl -fSL -C - -o $DL/ios.pkg $B/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-$UNITY_VERSION.pkg || fail "iOS support download failed"
   pkgutil --expand-full $DL/editor.pkg $DL/ed && pkgutil --expand-full $DL/ios.pkg $DL/ios || fail "couldn't unpack the Unity installers"
   mkdir -p $UNITY_DIR/PlaybackEngines
   mv $DL/ed/Unity.pkg.tmp/Payload/Unity/* $UNITY_DIR/
@@ -99,7 +120,7 @@ if [[ -z $UNITY_DIR ]]; then
   rm -rf $DL
   note "Installed to $UNITY_DIR. In Unity Hub, use Installs > Locate to add it there too."
 fi
-[[ -d $UNITY_DIR/PlaybackEngines/iOSSupport ]] || fail "Unity is installed but iOS Build Support isn't. In Unity Hub: Installs > 6000.0.50f1 > gear icon > Add modules > iOS Build Support."
+[[ -d $UNITY_DIR/PlaybackEngines/iOSSupport ]] || fail "Unity is installed but iOS Build Support isn't. In Unity Hub: Installs > $UNITY_VERSION > gear icon > Add modules > iOS Build Support."
 UNITY=$UNITY_DIR/Unity.app/Contents/MacOS/Unity
 note "Unity: $UNITY_DIR"
 
@@ -183,7 +204,7 @@ if ! done_step rip; then
   curl -s -o /dev/null $U || fail "AssetRipper didn't start (see logs/assetripper.log)"
   curl -s -o /dev/null -X POST $U/Reset
   # The game's bundles don't record their Unity version, so it has to be given (DefaultVersion).
-  curl -fs -o /dev/null -X POST $U/Settings/Update -d "DefaultVersion=6000.0.50f1&TargetVersion=0.0.0a0&ScriptContentLevel=Level2&BundledAssetsExportMode=DirectExport&AudioExportFormat=Default&ImageExportFormat=Png&LightmapTextureExportFormat=Yaml&SpriteExportMode=Yaml&ShaderExportMode=Dummy&TextExportMode=Parse&ScriptLanguageVersion=AutoSafe&ScriptExportMode=Hybrid&PreferOriginalTextureExtension=on" \
+  curl -fs -o /dev/null -X POST $U/Settings/Update -d "DefaultVersion=$UNITY_VERSION&TargetVersion=0.0.0a0&ScriptContentLevel=Level2&BundledAssetsExportMode=DirectExport&AudioExportFormat=Default&ImageExportFormat=Png&LightmapTextureExportFormat=Yaml&SpriteExportMode=Yaml&ShaderExportMode=Dummy&TextExportMode=Parse&ScriptLanguageVersion=AutoSafe&ScriptExportMode=Hybrid&PreferOriginalTextureExtension=on" \
     || fail "couldn't configure AssetRipper"
   note "loading the game..."
   curl -fs -o /dev/null --max-time 0 -X POST --data-urlencode "path=$GAME" $U/LoadFolder || fail "AssetRipper couldn't load the game (see logs/assetripper.log)"
@@ -274,6 +295,12 @@ if ! done_step import; then
   step "Opening the project in Unity for the first time (about 20-40 minutes)"
   run_unity $WORK/logs/import.log || fail "Unity couldn't import the project (see logs/import.log)"
   mark import
+fi
+
+if (( PROJECT_ONLY )); then
+  print
+  print -P "%F{green}Setup finished:%f the Unity project is in $WORK. Build it with ./build --mod-loader --work $WORK"
+  exit 0
 fi
 
 XCODE=$WORK/build/Xcode

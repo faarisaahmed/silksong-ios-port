@@ -1,5 +1,6 @@
 /work/
 /work-mods/
+/work-sos/
 /output/
 .DS_Store
 bin/
@@ -9,3 +10,4 @@ obj/
 /BepInEx/config/*
 /BepInEx/missing-hooks.txt
 !/BepInEx/*/.gitkeep
+save-backups/

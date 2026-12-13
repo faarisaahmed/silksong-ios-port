@@ -67,11 +67,12 @@ namespace IOSPort
                 count++;
             }
 
-            // Its own name on the home screen, next to the normal game.
+            // Its own name on the home screen, next to the normal game (./build --app-name gives another, for a
+            // copy built from a newer game version).
             string plistPath = Path.Combine(xcode, "Info.plist");
             var plist = new PlistDocument();
             plist.ReadFromFile(plistPath);
-            plist.root.SetString("CFBundleDisplayName", "Silksong Mods");
+            plist.root.SetString("CFBundleDisplayName", Arg("-iosportAppName") ?? "Silksong Mods");
             plist.WriteToFile(plistPath);
             Debug.Log("[IOSPort] mod loader: method bridges generated, " + count + " AOT DLLs added for generic metadata");
         }
