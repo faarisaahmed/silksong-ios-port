@@ -422,10 +422,28 @@ namespace IOSPort.Mods
             var filter = new MethodReference("Filter", module.TypeSystem.Void, memory);
             filter.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
 
+            var done = new MethodReference("Done", module.TypeSystem.Void, memory);
+            done.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+
             var il = load.Body.GetILProcessor();
             var first = load.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Call, note));
+            // The sprites LoadCollection draws are let go of in batches as it goes (SkinMemory.FreeSprite).
+            foreach (var call in load.Body.Instructions.Where(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference m
+                && m.Name == "Destroy" && m.DeclaringType.FullName == "UnityEngine.Object" && m.Parameters.Count == 1).ToList())
+            {
+                var freeSprite = new MethodReference("FreeSprite", module.TypeSystem.Void, memory);
+                freeSprite.Parameters.Add(new ParameterDefinition(((MethodReference)call.Operand).Parameters[0].ParameterType));
+                call.Operand = freeSprite;
+            }
+            foreach (var ret in load.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
+            {
+                // ldarg.0; call Done; ret — the ret instruction stays the branch target, so it becomes the ldarg.0.
+                ret.OpCode = OpCodes.Ldarg_0;
+                il.InsertAfter(ret, il.Create(OpCodes.Ret));
+                il.InsertAfter(ret, il.Create(OpCodes.Call, done));
+            }
 
             il = snapshot.Body.GetILProcessor();
             foreach (var ret in snapshot.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())

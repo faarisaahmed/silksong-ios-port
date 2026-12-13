@@ -232,7 +232,7 @@ On the phone:
 - Optional dependencies don't have to be added. Architect, for example, works with SSMP (multiplayer) and QuickWarp when they're installed and without them when they aren't. The log notes them ("refers to SSMP, which isn't installed").
 - **FN** (top right, next to MAP) opens a bar of F1 to F12 keys for mod menus. Tap FN or the bar's X to close it. In the layout editor (MENU + INV) the bar can be moved, and dragging its left or right edge makes it narrower or wider; the keys wrap onto more rows when it's narrow. FN can be deleted or added back like any button. Tapping the bar in the layout editor also opens its menu: **ADD KEYS** shows every key it can have (letters, numbers, Delete, Enter, arrows and so on), and a tapped key can be moved along the bar or removed.
 - Taps work as mouse clicks, so mod windows with buttons and sliders can be used directly.
-- **GET MULTIPLAYER** in MODS downloads the latest [SSMP](https://github.com/Extremelyd1/SSMP) and installs it (UPDATE MULTIPLAYER once it's there). See [Multiplayer](#multiplayer).
+- **GET SKINS** in MODS downloads [Stitchwork](https://thunderstore.io/c/hollow-knight-silksong/p/SilksongSkinCreators/Stitchwork/) (the skin mod), version 0.9.1, the one the port's memory fixes for it are tested with. Once it's there the button is **ADD SKINS**: pick a skin's zip, as downloaded for PC. A newer Stitchwork added with ADD MODS loads too.
 - MonoMod `ILHook`s work here, including ones on coroutines: the hook edits a copy of the method's original code (the build keeps it in the app), and the result runs as interpreted code. If a mod's IL pattern doesn't match the game, that hook is left out and logged, the same as on PC.
 - A mod's embedded files (images and data packed into its DLL) load as on PC, and mods that load other DLLs from their folder with `Assembly.LoadFrom` (SSMP addons) get the copy that's already loaded.
 
@@ -240,7 +240,7 @@ On top of the limits above, mods loaded this way can't patch Unity engine functi
 
 ### Multiplayer
 
-[SSMP](https://github.com/Extremelyd1/SSMP) works in the mod loader IPA. Get it with MODS > GET MULTIPLAYER, then quit and reopen the game. Everyone playing needs the same SSMP version (and the same SSMP addons); PC players can join phones and the other way round.
+[SSMP](https://github.com/Extremelyd1/SSMP) works in the mod loader IPA. Add it with MODS > ADD MODS: pick `SSMP.zip` from [SSMP's releases](https://github.com/Extremelyd1/SSMP/releases/latest), then quit and reopen the game. Everyone playing needs the same SSMP version (and the same SSMP addons); PC players can join phones and the other way round.
 
 - **Lobby code (easiest).** The host picks Start Multiplayer on the title screen, types a name, then Matchmaking > HOST LOBBY and a save. It shows a code like `8x92-AC44`. Everyone else types the code under Matchmaking and taps CONNECT. This goes through SSMP's lobby server, so it works over the internet without setting anything up. A few networks (some mobile data, strict school or work Wi-Fi) block the direct connection it makes; try another network if it won't connect.
 - **Same Wi-Fi.** The host picks Direct IP, types `26960` as the port and taps HOST. The others type the host's IP address (Settings > Wi-Fi > the network > IP Address) and the same port, then CONNECT. iOS asks once for permission to use the local network.

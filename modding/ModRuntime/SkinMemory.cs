@@ -250,12 +250,76 @@ namespace IOSPort.Mods
             return gone.Count;
         }
 
+        // End of SpriteLoader.LoadCollection: the sprites still waiting to be let go of go at the end of the frame.
+        // (Releasing Stitchwork's "_vanilla" copies of the game's sheets here, to be drawn again when read, was tried:
+        // the game was closed while a save loaded, with no crash report, on the sheet skinned next. They stay.)
+        public static void Done(object collection)
+        {
+            FreeDrawnSprites(null);
+        }
+
+        // Stitchwork's LoadCollection decodes each replacement sprite's PNG, draws it onto the sheet and calls
+        // Object.Destroy on it. Destroy only takes effect at the end of the frame, and a whole sheet is drawn in one
+        // frame, so every sprite of it was in memory at once (Hornet's main sheet has about 1,500).
+        // ModRewrites.FixStitchwork sends those Destroy calls here instead. The sprites are let go of in batches:
+        // a one-pixel read of the sheet being drawn waits for the GPU to finish the drawing queued so far, after
+        // which the textures it drew from can be destroyed straight away. Anything else is destroyed as before.
+        const int SpriteBatch = 32;
+        const long SpriteBatchBytes = 48L << 20;
+        static readonly List<Texture2D> drawnSprites = new List<Texture2D>();
+        static long drawnBytes;
+        static Texture2D syncPixel;
+
+        public static void FreeSprite(Object texture)
+        {
+            if (!(texture is Texture2D sprite) || sprite == null)
+            {
+                Object.Destroy(texture);
+                return;
+            }
+            drawnSprites.Add(sprite);
+            drawnBytes += (long)sprite.width * sprite.height * 4;
+            if (drawnSprites.Count >= SpriteBatch || drawnBytes >= SpriteBatchBytes)
+                FreeDrawnSprites(RenderTexture.active);
+        }
+
+        static void FreeDrawnSprites(RenderTexture drawingTo)
+        {
+            if (drawnSprites.Count == 0)
+                return;
+            bool waited = false;
+            if (drawingTo != null && drawingTo.IsCreated())
+            {
+                try
+                {
+                    if (syncPixel == null)
+                        syncPixel = new Texture2D(1, 1, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
+                    syncPixel.ReadPixels(new Rect(0, 0, 1, 1), 0, 0, false);
+                    waited = true;
+                }
+                catch (Exception e)
+                {
+                    HookRegistry.Log.LogWarning("Skins: couldn't wait for the GPU while drawing a sheet: " + e.Message);
+                }
+            }
+            foreach (var sprite in drawnSprites)
+                if (sprite != null)
+                {
+                    if (waited)
+                        Object.DestroyImmediate(sprite);
+                    else
+                        Object.Destroy(sprite);
+                }
+            drawnSprites.Clear();
+            drawnBytes = 0;
+        }
+
         // Stitchwork's own count of its sheet copies, for MemoryWatch.
         internal static long SheetBytes()
         {
             try
             {
-                return loader?.GetProperty("AtlasVramBytes", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) is long n ? n : 0;
+                return loader?.GetProperty("AtlasVramBytes", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) is long b ? b : 0;
             }
             catch
             {

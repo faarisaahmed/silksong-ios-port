@@ -67,6 +67,29 @@ namespace IOSPort.Mods
             return Path.Combine(path1, path2, path3);
         }
 
+        // AssetHelper's catalogs (cache/AssetHelper/Catalogs) hold each bundle's full path, and iOS installs every new
+        // build in a new folder (/var/containers/Bundle/Application/<new id>/Silksong.app). AssetHelper keeps a catalog
+        // as long as the game version matches, so after an update every load pointed into the old folder, failed, and
+        // Architect's preload waited on its loading screen ("1 / 77") for good. Before the mods load, the catalogs are
+        // thrown out when the app (or its Documents folder) has moved since they were made; AssetHelper makes new ones
+        // (about 40 s on the first launch after an install). The scenes it repacked aren't in there and are kept.
+        public static void ForgetMovedCatalogs(string cachePath, BepInEx.Logging.ManualLogSource log)
+        {
+            string catalogs = Path.Combine(cachePath, "AssetHelper", "Catalogs");
+            string stampFile = Path.Combine(cachePath, "iosport", "assethelper-install.txt");
+            string stamp = Application.streamingAssetsPath + "\n" + Application.persistentDataPath;
+            string previous = File.Exists(stampFile) ? File.ReadAllText(stampFile) : null;
+            if (previous == stamp)
+                return;
+            if (Directory.Exists(catalogs))
+            {
+                Directory.Delete(catalogs, true);
+                log.LogInfo("AssetHelper's catalogs were made for an earlier install of the app; they'll be made again for this one");
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(stampFile));
+            File.WriteAllText(stampFile, stamp);
+        }
+
         static bool IsBundleFolder(string path) =>
             path != null && string.Equals(path.TrimEnd('/'), Folder, StringComparison.Ordinal);
 

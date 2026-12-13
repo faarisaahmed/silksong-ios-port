@@ -17,7 +17,8 @@ namespace IOSPort
     // each one when the game started (from IOSPort.Mods.UserMods, in the mod runtime), turns them off and on (moves
     // them to BepInEx/disabled and back), deletes them, and adds new ones from the Files picker: DLLs, or zips as
     // downloaded from Thunderstore or Nexus. Mods load when the game starts, so changes need a restart.
-    // GET MULTIPLAYER downloads the latest SSMP release from GitHub and installs it like a picked zip.
+    // GET SKINS downloads Stitchwork (the skin mod) from Thunderstore and installs it like a picked zip; once it's
+    // there the button is ADD SKINS, the same picker as ADD MODS (a skin's zip goes in like a mod's).
     public class ModsScreen : MonoBehaviour
     {
         const string ObjectName = "IOSPort Mods Screen";
@@ -26,8 +27,11 @@ namespace IOSPort
         static readonly Color TextColor = new Color(0.96f, 0.94f, 0.9f, 1f);
         static readonly Color ProblemColor = new Color(1f, 0.6f, 0.5f, 1f);
         static readonly string[] SkippedRootFiles = { "manifest.json", "icon.png", "readme.md", "changelog.md", "license", "license.txt", "license.md" };
-        const string MultiplayerName = "SSMP";
-        const string MultiplayerUrl = "https://github.com/Extremelyd1/SSMP/releases/latest/download/SSMP.zip";
+        const string SsmpName = "SSMP";
+        // The Stitchwork version the port's memory fixes for it (ModRewrites.FixStitchwork) were made and tested
+        // against, so the button gets that one; a newer one added with ADD MODS still loads.
+        const string SkinModPackage = "SilksongSkinCreators-Stitchwork-0.9.1";
+        const string SkinModUrl = "https://thunderstore.io/package/download/SilksongSkinCreators/Stitchwork/0.9.1/";
 
         [DllImport("__Internal")]
         static extern void IOSPortPickFiles(string receiver);
@@ -51,8 +55,8 @@ namespace IOSPort
 
         Canvas canvas;
         RectTransform root, button, panel;
-        Text message, pageLabel, quitLabel, multiplayerLabel;
-        RectTransform prev, next, add, multiplayer, quit, close;
+        Text message, pageLabel, quitLabel, skinsLabel;
+        RectTransform prev, next, add, skins, quit, close;
         readonly List<Row> rows = new List<Row>();
         readonly List<Entry> entries = new List<Entry>();
         readonly HashSet<string> added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -142,9 +146,9 @@ namespace IOSPort
             add = Box(body, "add", 0.22f);
             Anchor(add, new Vector2(0.03f, 0.02f), new Vector2(0.27f, 0.1f));
             Label(add, "ADD MODS", 26);
-            multiplayer = Box(body, "multiplayer", 0.22f);
-            Anchor(multiplayer, new Vector2(0.29f, 0.02f), new Vector2(0.57f, 0.1f));
-            multiplayerLabel = Label(multiplayer, "", 26);
+            skins = Box(body, "skins", 0.22f);
+            Anchor(skins, new Vector2(0.29f, 0.02f), new Vector2(0.57f, 0.1f));
+            skinsLabel = Label(skins, "", 26);
             quit = Box(body, "quit", 0.22f);
             Anchor(quit, new Vector2(0.59f, 0.02f), new Vector2(0.81f, 0.1f));
             quitLabel = Label(quit, "QUIT GAME", 26);
@@ -238,7 +242,7 @@ namespace IOSPort
             open = true;
             page = 0;
             deleteArmed = null;
-            message.text = "Mods load when the game starts. Add them here, or in the Files app: Silksong Mods > BepInEx > plugins.";
+            message.text = "Mods load when the game starts. Add them here, or in the Files app: this app's folder > BepInEx > plugins.";
             Refresh();
         }
 
@@ -261,9 +265,18 @@ namespace IOSPort
                 AddMods();
                 return;
             }
-            if (Hit(multiplayer, point))
+            if (Hit(skins, point))
             {
-                StartCoroutine(GetMultiplayer());
+                bool? on = SkinModOn();
+                if (on == null)
+                    StartCoroutine(GetSkinMod());
+                else if (on == false)
+                    message.text = "Stitchwork (the skin mod) is turned off. Turn it on in the list, then add skins here.";
+                else
+                {
+                    AddMods();
+                    message.text = "Pick a Stitchwork skin's .zip (its PC download).";
+                }
                 return;
             }
             int pages = Mathf.Max(1, (entries.Count + RowsPerPage - 1) / RowsPerPage);
@@ -379,7 +392,7 @@ namespace IOSPort
                         else if (MoveSsmpAddon(name))
                         {
                             names.Add(name + " (an SSMP addon, into SSMP's folder)");
-                            added.Add(MultiplayerName);
+                            added.Add(SsmpName);
                         }
                         else { names.Add(name); added.Add(name); }
                     }
@@ -440,51 +453,49 @@ namespace IOSPort
             return true;
         }
 
-        static bool HasMultiplayer() =>
-            Directory.Exists(Path.Combine(Plugins, MultiplayerName)) || Directory.Exists(Path.Combine(Disabled, MultiplayerName));
+        // Whether Stitchwork is in plugins (true) or turned off in disabled (false); null when it isn't there.
+        static bool? SkinModOn()
+        {
+            if (Directory.Exists(Plugins) && Directory.EnumerateFiles(Plugins, "Stitchwork.dll", SearchOption.AllDirectories).Any())
+                return true;
+            if (Directory.Exists(Disabled) && Directory.EnumerateFiles(Disabled, "Stitchwork.dll", SearchOption.AllDirectories).Any())
+                return false;
+            return null;
+        }
 
-        IEnumerator GetMultiplayer()
+        IEnumerator GetSkinMod()
         {
             downloading = true;
-            bool update = HasMultiplayer();
-            message.text = (update ? "Updating" : "Downloading") + " SSMP (Silksong Multiplayer)...";
-            multiplayerLabel.text = "...";
-            string file = Path.Combine(Application.temporaryCachePath, MultiplayerName + ".zip");
-            using (var request = UnityWebRequest.Get(MultiplayerUrl))
+            message.text = "Downloading Stitchwork (the skin mod)...";
+            skinsLabel.text = "...";
+            string file = Path.Combine(Application.temporaryCachePath, SkinModPackage + ".zip");
+            using (var request = UnityWebRequest.Get(SkinModUrl))
             {
                 request.downloadHandler = new DownloadHandlerFile(file) { removeFileOnAbort = true };
                 yield return request.SendWebRequest();
                 downloading = false;
                 if (request.result != UnityWebRequest.Result.Success)
                 {
-                    message.text = "Couldn't download SSMP (" + request.error + "). Check the internet connection and try again.";
+                    message.text = "Couldn't download Stitchwork (" + request.error + "). Check the internet connection and try again.";
                     Refresh();
                     yield break;
                 }
             }
             try
             {
-                // An update replaces the copy wherever it is (on or off); turned-off copies stay off.
-                bool wasOff = !Directory.Exists(Path.Combine(Plugins, MultiplayerName)) && Directory.Exists(Path.Combine(Disabled, MultiplayerName));
                 string problem = InstallZip(file, out string name);
                 if (problem != null)
                     message.text = problem + ".";
                 else
                 {
-                    if (wasOff)
-                    {
-                        DeletePath(Path.Combine(Disabled, name));
-                        Directory.Move(Path.Combine(Plugins, name), Path.Combine(Disabled, name));
-                    }
                     changed = true;
                     added.Add(name);
-                    message.text = "SSMP " + (update ? "updated" : "added") + ". Quit and reopen the game, then pick Start Multiplayer on the title screen."
-                        + " Addons for it go in with ADD MODS.";
+                    message.text = "Stitchwork added. Tap ADD SKINS to add a skin's .zip, then quit and reopen the game.";
                 }
             }
             catch (Exception e)
             {
-                message.text = "Couldn't install SSMP: " + e.Message;
+                message.text = "Couldn't install Stitchwork: " + e.Message;
             }
             finally
             {
@@ -590,7 +601,7 @@ namespace IOSPort
             prev.gameObject.SetActive(pages > 1);
             next.gameObject.SetActive(pages > 1);
             quitLabel.text = changed ? "QUIT TO APPLY" : "QUIT GAME";
-            multiplayerLabel.text = HasMultiplayer() ? "UPDATE MULTIPLAYER" : "GET MULTIPLAYER";
+            skinsLabel.text = SkinModOn() == null ? "GET SKINS" : "ADD SKINS";
             quit.GetComponent<Image>().color = new Color(1f, changed ? 0.82f : 1f, changed ? 0.4f : 1f, changed ? 0.45f : 0.22f);
         }
 

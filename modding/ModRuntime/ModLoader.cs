@@ -52,6 +52,8 @@ namespace IOSPort.Mods
                 RegisterHooks(bundled);
                 try { SkinScaling.Run(bundled, RootPath, log); }
                 catch (Exception e) { log.LogError("Couldn't shrink the skins' sprites for the iPhone: " + e); }
+                try { AssetHelperBundles.ForgetMovedCatalogs(Paths.CachePath, log); }
+                catch (Exception e) { log.LogError("Couldn't check AssetHelper's catalogs: " + e); }
                 LoadPlugins(bundled);
                 MemoryWatch.Start(log);
             }

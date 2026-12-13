@@ -20,7 +20,7 @@ namespace IOSPort.Mods
         const string FlagFile = "iosport/mod-loader.txt";
         const string AotFolder = "iosport/aot";
         // Bump when ModRewrites changes, so cached copies get redone.
-        const string RewriteVersion = "7";
+        const string RewriteVersion = "10";
 
         public sealed class Mod
         {
